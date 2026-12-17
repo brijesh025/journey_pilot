@@ -35,3 +35,27 @@ export type ImportedJourney = {
   reservationUpto: Station;
   bookingStatus: string | null;
 };
+
+export type JourneyPlanMode = "pnr" | "manual";
+
+export type JourneyPlanLeg = {
+  id: string;
+  mode: JourneyPlanMode;
+  journeyDate: string;
+  trainNumber: string;
+  trainName: string;
+  source: Station;
+  destination: Station;
+  departure: string | null;
+  arrival: string | null;
+  durationMinutes: number | null;
+  distanceKm: number | null;
+  runDays: string[];
+  bookingStatus: string | null;
+};
+
+export type JourneyPlan = {
+  id: string;
+  mode: JourneyPlanMode;
+  legs: JourneyPlanLeg[];
+};

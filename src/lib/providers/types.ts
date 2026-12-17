@@ -1,12 +1,10 @@
-import type {
-  ImportedJourney,
-  TrainSummary,
-} from "@/lib/journey/types";
+import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 
 export type ProviderErrorCode =
   | "CONFIGURATION_ERROR"
   | "INVALID_INPUT"
   | "NOT_FOUND"
+  | "ACCESS_DENIED"
   | "RATE_LIMITED"
   | "UNAVAILABLE"
   | "UPSTREAM_ERROR";
@@ -23,10 +21,19 @@ export class RailwayProviderError extends Error {
   }
 }
 
-export interface RailwayProvider {
+export interface TrainSearchProvider {
   findTrains(from: string, to: string, date: string): Promise<TrainSummary[]>;
+}
+
+export interface PnrProvider {
   importPnr(pnr: string): Promise<ImportedJourney>;
 }
+
+export interface StationSearchProvider {
+  findStations(query: string): Promise<Station[]>;
+}
+
+export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}
 
 export type ProviderHealth = {
   provider: string;

@@ -34,6 +34,11 @@ export type ImportedJourney = {
   boardingPoint: Station;
   reservationUpto: Station;
   bookingStatus: string | null;
+  departure?: string | null;
+  arrival?: string | null;
+  departureDay?: number | null;
+  arrivalDay?: number | null;
+  durationMinutes?: number | null;
 };
 
 export type JourneyPlanMode = "pnr" | "manual";
@@ -48,6 +53,8 @@ export type JourneyPlanLeg = {
   destination: Station;
   departure: string | null;
   arrival: string | null;
+  departureDay: number | null;
+  arrivalDay: number | null;
   durationMinutes: number | null;
   distanceKm: number | null;
   runDays: string[];
@@ -58,4 +65,24 @@ export type JourneyPlan = {
   id: string;
   mode: JourneyPlanMode;
   legs: JourneyPlanLeg[];
+};
+
+export type ConnectionRiskLevel = "safe" | "watch" | "at-risk" | "unknown";
+
+export type ConnectionRisk = {
+  fromLegId: string;
+  toLegId: string;
+  interchange: Station;
+  level: ConnectionRiskLevel;
+  scheduledBufferMinutes: number | null;
+  delayMinutes: number;
+  transferMinutes: number;
+  remainingBufferMinutes: number | null;
+  explanation: string;
+};
+
+export type RiskThresholds = {
+  minimumSafeBufferMinutes: number;
+  maximumWatchBufferMinutes: number;
+  defaultTransferMinutes: number;
 };

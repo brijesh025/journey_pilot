@@ -1,8 +1,32 @@
 import { RailRadarProvider } from "@/lib/providers/railradar";
-import type { RailwayProvider } from "@/lib/providers/types";
+import { LokoPnrProvider } from "@/lib/providers/loko";
+import type { PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
 
-export function getRailwayProvider(): RailwayProvider {
-  const provider = process.env.RAILWAY_PROVIDER ?? "railradar";
-  if (provider !== "railradar") throw new Error(`Unsupported railway provider: ${provider}`);
-  return new RailRadarProvider();
+type ProviderName = "railradar" | "loko";
+
+function providerName(value: string | undefined, fallback: ProviderName): ProviderName {
+  const name = value ?? fallback;
+  if (name !== "railradar" && name !== "loko") throw new Error(`Unsupported provider: ${name}`);
+  return name;
+}
+
+export function getTrainSearchProvider(): TrainSearchProvider {
+  switch (providerName(process.env.TRAIN_SEARCH_PROVIDER, "railradar")) {
+    case "railradar": return new RailRadarProvider();
+    case "loko": throw new Error("Loko is configured for PNR lookups only");
+  }
+}
+
+export function getPnrProvider(): PnrProvider {
+  switch (providerName(process.env.PNR_PROVIDER, "loko")) {
+    case "railradar": return new RailRadarProvider();
+    case "loko": return new LokoPnrProvider();
+  }
+}
+
+export function getStationSearchProvider(): StationSearchProvider {
+  switch (providerName(process.env.STATION_SEARCH_PROVIDER, "loko")) {
+    case "loko": return new LokoPnrProvider();
+    case "railradar": throw new Error("RailRadar is not configured for station search");
+  }
 }

@@ -11,7 +11,7 @@ function mapError(status: number, body: RailRadarEnvelope<unknown>) {
   if (status === 404) return new RailwayProviderError("NOT_FOUND", body.error?.message ?? "Railway data was not found", 404, body.meta?.traceId);
   if (status === 400 || status === 422) return new RailwayProviderError("INVALID_INPUT", body.error?.message ?? "Invalid railway request", 400, body.meta?.traceId);
   if (status === 401) return new RailwayProviderError("CONFIGURATION_ERROR", body.error?.message ?? "Railway provider authentication is unavailable", 503, body.meta?.traceId);
-  if (status === 403) return new RailwayProviderError("UPSTREAM_ERROR", body.error?.message ?? "Railway provider rejected this operation", 502, body.meta?.traceId);
+  if (status === 403) return new RailwayProviderError("ACCESS_DENIED", body.error?.message ?? "Railway provider rejected this operation", 403, body.meta?.traceId);
   return new RailwayProviderError("UPSTREAM_ERROR", body.error?.message ?? "Railway provider request failed", 502, body.meta?.traceId);
 }
 async function request<T>(path: string): Promise<T> {

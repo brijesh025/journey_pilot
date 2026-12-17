@@ -77,9 +77,11 @@ are reliable.
 
 ---
 
-## Phase 2 — Connection risk intelligence
+## Phase 2 — Deterministic connection risk intelligence
 
 This phase turns JourneyPilot from a journey builder into Fog Mode.
+It uses only transparent mathematics and rule-based algorithms. No AI, ML,
+agent, or predictive warning is used in this phase.
 
 ### 1. Connection buffer calculation
 
@@ -135,26 +137,11 @@ Risk: High
 - Show why an alternative is suggested.
 - Mark alternatives as suggestions only; they do not change a ticket or
   guarantee permission to board.
-
-### 2. Explicit demo simulator
-
-The simulator will be added after real manual and PNR flows work.
-
-- Provide controlled scenarios for the recorded demo:
-  - On time
-  - 10-minute delay
-  - 25-minute delay
-  - Cancelled service
-  - Live data unavailable
-- Clearly label simulated events as demo scenarios.
-- Recalculate the connection risk after each scenario change.
-- Show the alternative service when the original connection becomes unsafe.
-- Make the full Fog Mode story reproducible in under three minutes.
-
-The simulator is for reliable demonstration and testing. It must not pretend
-that simulated data is live railway data.
-
----
+- Automatically search alternatives for watch and at-risk connections.
+- Let users manually show or refresh alternatives for every connection,
+  including PNR-imported and unknown-data connections.
+- Cache each connection search during the current page session to respect
+  provider request limits.
 
 ## Phase 4 — AWS-powered monitoring and notifications
 
@@ -179,9 +166,11 @@ AWS must perform real product work and be visible in the application and demo.
 
 ### Provider resilience
 
-- Keep RailRadar behind the provider interface.
-- Add a second provider by implementing the same interface and registering
-  the adapter.
+- Keep each external capability behind its own provider interface: train
+  search, PNR lookup, and future live-status services can use different
+  providers.
+- Add a second provider by implementing only the required capability
+  interface and registering that adapter.
 - Handle provider timeout, rate limit, invalid input, unavailable data, and
   authentication errors consistently.
 - Use cached or explicitly simulated data when live data is unavailable.
@@ -250,3 +239,21 @@ multi-leg journey and receive a clear, explainable answer to:
 
 The project should prioritize one complete, reliable Fog Mode experience over
 many incomplete railway features.
+
+---
+
+## Phase 7 — Predictive AI/ML intelligence (later)
+
+This phase is intentionally postponed until the deterministic risk engine has
+real usage data and reliable evaluation cases.
+
+- Collect permitted historical train-running and delay observations.
+- Train and evaluate a time-aware delay prediction model.
+- Predict arrival delay at the interchange and destination.
+- Estimate uncertainty and avoid presenting predictions as facts.
+- Add an agent that explains risk using live observations, deterministic
+  calculations, and model predictions.
+- Generate proactive warnings only when confidence, freshness, and configured
+  thresholds justify them.
+- Clearly label whether a warning is based on scheduled data, live data,
+  deterministic rules, or an AI/ML prediction.

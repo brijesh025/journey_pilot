@@ -1,30 +1,94 @@
 "use client";
 
-import { useState, type FormEvent, type ReactNode } from "react";
-import type { ImportedJourney, JourneyPlan, JourneyPlanLeg, Station, TrainSummary } from "@/lib/journey/types";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Station, TrainSummary } from "@/lib/journey/types";
+import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
+import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
 
 type ApiError = { error?: { message?: string } };
-async function readJson<T>(response: Response): Promise<T> { const body = await response.json() as T & ApiError; if (!response.ok) throw new Error(body.error?.message ?? "The request failed"); return body; }
+type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[] };
+
+function todayLocal() { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+
+async function readJson<T>(response: Response): Promise<T> {
+  const body = await response.json() as T & ApiError;
+  if (!response.ok) throw new Error(body.error?.message ?? "The request failed");
+  return body;
+}
 
 export default function Home() {
   const [plan, setPlan] = useState<JourneyPlan>({ id: "draft", mode: "manual", legs: [] });
   const [mode, setMode] = useState<JourneyPlan["mode"]>("manual");
-  const [error, setError] = useState(""); const [loading, setLoading] = useState("");
-  const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [date, setDate] = useState(""); const [trains, setTrains] = useState<TrainSummary[]>([]); const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [date, setDate] = useState("");
+  const [trains, setTrains] = useState<TrainSummary[]>([]);
+  const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [pnr, setPnr] = useState("");
+  const [alternativeStates, setAlternativeStates] = useState<Record<string, AlternativeState>>({});
+  const requestedAlternatives = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!date) {
+      // The current date is assigned after hydration so Next.js can prerender the client page.
+      setDate(todayLocal());
+    }
+  }, [date]);
 
   const derivedBoarding = nextBoardingStation(plan);
   const sourceCode = derivedBoarding?.code ?? from;
-  const sourceName = derivedBoarding?.name ?? "";
+  const reviewRisks = useMemo(() => calculateConnectionRisks(plan, defaultRiskThresholds), [plan]);
+  const referenceLeg = editingIndex === null ? plan.legs.at(-1) ?? null : plan.legs[editingIndex - 1] ?? null;
+  const optionRisks = useMemo(() => trains.map((train) => ({ train, risk: calculateCandidateRisk(referenceLeg, train, defaultRiskThresholds) })), [trains, referenceLeg]);
+  const suggestedTrainNumber = useMemo(() => {
+    const rank = { safe: 0, watch: 1, "at-risk": 2, unknown: 3 } as const;
+    return optionRisks.filter((item) => item.risk).sort((left, right) => {
+      const levelDifference = rank[left.risk!.level] - rank[right.risk!.level];
+      if (levelDifference !== 0) return levelDifference;
+      return (right.risk!.remainingBufferMinutes ?? -1) - (left.risk!.remainingBufferMinutes ?? -1);
+    })[0]?.train.number ?? null;
+  }, [optionRisks]);
 
-  function chooseMode(nextMode: JourneyPlan["mode"]) { setMode(nextMode); setPlan(createJourneyPlan(nextMode)); setTrains([]); setEditingIndex(null); setError(""); }
-  function clearError() { setError(""); }
+  const loadAlternatives = useCallback(async (risk: ConnectionRisk, force = false) => {
+    const key = connectionKey(risk);
+    if (!force && requestedAlternatives.current.has(key)) return;
+    requestedAlternatives.current.add(key);
+    const search = getAlternativeSearch(plan, risk);
+    if (!search) {
+      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: "The route, date, or interchange details are unavailable for an alternative search.", options: [] } }));
+      return;
+    }
+
+    setAlternativeStates((current) => ({ ...current, [key]: { loading: true, loaded: false, error: "", options: current[key]?.options ?? [] } }));
+    try {
+      const body = await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?from=${encodeURIComponent(search.from)}&to=${encodeURIComponent(search.to)}&date=${encodeURIComponent(search.date)}`));
+      const nextLeg = plan.legs.find((leg) => leg.id === risk.toLegId);
+      const previousLeg = plan.legs.find((leg) => leg.id === risk.fromLegId) ?? null;
+      const options = nextLeg ? body.data.filter((train) => !isSameService(train, nextLeg)).map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, defaultRiskThresholds) })) : [];
+      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: options.length ? "" : "No different service was found for this connection.", options } }));
+    } catch (alternativeError) {
+      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: alternativeError instanceof Error ? alternativeError.message : "Alternative search failed.", options: [] } }));
+    }
+  }, [plan]);
+
+  useEffect(() => {
+    reviewRisks.filter((risk) => risk.level !== "safe").forEach((risk) => { void loadAlternatives(risk); });
+  }, [loadAlternatives, reviewRisks]);
+
+  function chooseMode(nextMode: JourneyPlan["mode"]) {
+    setMode(nextMode); setPlan(createJourneyPlan(nextMode)); setTrains([]); setEditingIndex(null); setFrom(""); setTo(""); setError("");
+  }
 
   async function findNextTrains(event: FormEvent) {
-    event.preventDefault(); clearError(); setLoading("trains");
-    try { const body = await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?from=${encodeURIComponent(sourceCode)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`)); setTrains(body.data); if (!body.data.length) setError("No trains were found for this journey leg."); }
-    catch (e) { setError(e instanceof Error ? e.message : "Train search failed"); }
+    event.preventDefault(); setError(""); setLoading("trains");
+    try {
+      const body = await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?from=${encodeURIComponent(sourceCode)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`));
+      setTrains(body.data);
+      if (!body.data.length) setError("No trains were found for this journey leg.");
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Train search failed"); }
     finally { setLoading(""); }
   }
 
@@ -35,38 +99,120 @@ export default function Home() {
   }
 
   function editLeg(index: number) {
-    const leg = plan.legs[index]; setEditingIndex(index); setDate(leg.journeyDate); setTo(leg.destination.code); setFrom(leg.source.code); setTrains([]); clearError();
+    const leg = plan.legs[index];
+    setEditingIndex(index); setDate(leg.journeyDate); setTo(leg.destination.code); setFrom(leg.source.code); setTrains([]); setError("");
   }
 
-  function deleteLeg(index: number) { setPlan((current) => removeLeg(current, index)); if (editingIndex === index) setEditingIndex(null); }
+  function deleteLeg(index: number) {
+    setPlan((current) => removeLeg(current, index));
+    if (editingIndex === index) setEditingIndex(null);
+  }
 
   async function importPnr(event: FormEvent) {
-    event.preventDefault(); clearError(); setLoading("pnr");
-    try { const body = await readJson<{ data: ImportedJourney }>(await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) })); setPlan((current) => addLeg(current, legFromImportedJourney(body.data))); setPnr(""); }
-    catch (e) { setError(e instanceof Error ? e.message : "PNR import failed"); }
+    event.preventDefault(); setError(""); setLoading("pnr");
+    try {
+      const body = await readJson<{ data: ImportedJourney }>(await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) }));
+      setPlan((current) => addLeg(current, legFromImportedJourney(body.data))); setPnr("");
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "PNR import failed"); }
     finally { setLoading(""); }
   }
 
-  function startNewPlan() { setPlan(createJourneyPlan(mode)); setTrains([]); setEditingIndex(null); setFrom(""); setTo(""); setDate(""); setPnr(""); clearError(); }
+  function startNewPlan() {
+    setPlan(createJourneyPlan(mode)); setTrains([]); setEditingIndex(null); setFrom(""); setTo(""); setDate(todayLocal()); setPnr(""); setError("");
+  }
 
-  return <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100 sm:px-8"><div className="mx-auto max-w-6xl space-y-6">
-    <header className="rounded-3xl border border-slate-800 bg-slate-900 p-6 shadow-2xl sm:p-10"><p className="text-sm font-semibold uppercase tracking-[0.25em] text-cyan-400">JourneyPilot · Journey Planner</p><h1 className="mt-3 text-3xl font-bold tracking-tight sm:text-5xl">Build your complete journey.</h1><p className="mt-3 max-w-3xl text-slate-400">Import multiple booked legs with PNRs, or create a connected route one train leg at a time.</p></header>
-    {error && <div role="alert" className="rounded-2xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-rose-200">{error}</div>}
-    <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-800 bg-slate-900 p-2"><button className={mode === "manual" ? "tab-active" : "tab"} onClick={() => chooseMode("manual")}>Create new journey</button><button className={mode === "pnr" ? "tab-active" : "tab"} onClick={() => chooseMode("pnr")}>Import journey with PNRs</button><button className="button-secondary ml-auto" onClick={startNewPlan}>Start over</button></div>
-    {mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} sourceName={sourceName} derivedBoarding={derivedBoarding} editingIndex={editingIndex} plan={plan} trains={trains} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onEdit={editLeg} onDelete={deleteLeg} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} />}
-    <JourneyReview plan={plan} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />
-  </div></main>;
+  return <main className="min-h-screen bg-[#07111f] px-4 py-5 text-slate-100 sm:px-8 sm:py-8">
+    <div className="mx-auto max-w-7xl space-y-6">
+      <header className="relative overflow-hidden rounded-2xl border border-cyan-400/15 bg-gradient-to-r from-[#10283e] to-[#0b1a2b] px-5 py-6 shadow-xl sm:px-8">
+        <div className="absolute -right-20 -top-24 h-64 w-64 rounded-full bg-cyan-400/10 blur-3xl" />
+        <div className="relative flex justify-center"><span className="rounded-full border border-cyan-300/30 bg-cyan-300/10 px-5 py-2 text-sm font-bold uppercase tracking-[0.3em] text-cyan-300">JourneyPilot</span></div>
+      </header>
+
+      {error && <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-400/30 bg-rose-950/35 px-4 py-3 text-sm text-rose-200"><span className="mt-0.5">!</span><span>{error}</span></div>}
+
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#0c1828] p-2 sm:flex-row sm:items-center">
+        <div className="flex flex-1 gap-1 rounded-xl bg-slate-950/45 p-1"><button className={mode === "manual" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("manual")}>Create journey</button><button className={mode === "pnr" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("pnr")}>Import with PNR</button></div>
+        <button className="button-secondary px-4 py-2.5" onClick={startNewPlan}>Start over</button>
+      </div>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+        <JourneyTimeline plan={plan} risks={reviewRisks} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />
+        {mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={derivedBoarding} editingIndex={editingIndex} trains={optionRisks} suggestedTrainNumber={suggestedTrainNumber} loading={loading} onFind={findNextTrains} onSelect={selectTrain} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} />}
+      </div>
+    </div>
+  </main>;
 }
 
-function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; sourceName: string; derivedBoarding: Station | null; editingIndex: number | null; plan: JourneyPlan; trains: TrainSummary[]; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void; onEdit: (index: number) => void; onDelete: (index: number) => void }) {
-  return <section className="grid gap-6 lg:grid-cols-[1fr_1.25fr]"><Panel title={props.editingIndex === null ? "Add the next journey leg" : "Edit journey leg"} description={props.derivedBoarding ? `The next leg starts at ${props.derivedBoarding.name} (${props.derivedBoarding.code}).` : "Enter your boarding station and the next station."}><form onSubmit={props.onFind} className="space-y-3"><div className="grid gap-3 sm:grid-cols-2"><div><label className="label">Boarding station code</label><input value={props.sourceCode} onChange={(e) => props.setFrom(e.target.value.toUpperCase())} disabled={Boolean(props.derivedBoarding)} placeholder="LKO" className="field w-full" required /></div><div><label className="label">Next station code</label><input value={props.to} onChange={(e) => props.setTo(e.target.value.toUpperCase())} placeholder="NDLS" className="field w-full" required /></div></div><div className="grid gap-3 sm:grid-cols-2"><div><label className="label">Journey date</label><input type="date" value={props.date} onChange={(e) => props.setDate(e.target.value)} className="field w-full" required /></div><div className="flex items-end"><button className="button w-full" disabled={props.loading === "trains"}>{props.loading === "trains" ? "Finding trains…" : "Find trains"}</button></div></div></form><div className="mt-5 rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">After selecting a train, its destination automatically becomes the boarding station for the next leg.</div></Panel><Panel title="Choose a train" description={props.trains.length ? "Select one train to add this leg to your journey." : "Search for a leg to see available trains."}>{props.trains.length ? <div className="space-y-3">{props.trains.map((train) => <button key={`${train.number}-${train.from.departure}`} onClick={() => props.onSelect(train)} className="result-row"><span><span className="font-semibold">{train.number} · {train.name}</span><span className="mt-1 block text-sm text-slate-400">{train.from.departure ?? "—"} → {train.to.arrival ?? "—"} · {train.durationMinutes ?? "—"} minutes</span></span><span className="badge">Select</span></button>)}</div> : <Empty text="Your train options will appear here." />}</Panel></section>;
+function JourneyTimeline({ plan, risks, alternativeStates, onShowAlternatives, onEdit, onDelete }: { plan: JourneyPlan; risks: ConnectionRisk[]; alternativeStates: Record<string, AlternativeState>; onShowAlternatives: (risk: ConnectionRisk, force?: boolean) => void; onEdit?: (index: number) => void; onDelete: (index: number) => void }) {
+  const route = plan.legs.length ? plan.legs.map((leg) => stationSummary(leg.source)).concat(stationSummary(plan.legs.at(-1)!.destination)) : [];
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-7"><div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-5"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">Your journey</p><h2 className="mt-2 text-2xl font-bold">{plan.legs.length ? route.join("  →  ") : "Your route will appear here"}</h2></div>{plan.legs.length > 0 && <span className="rounded-full bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-400">{plan.legs.length} {plan.legs.length === 1 ? "train leg" : "train legs"}</span>}</div>{plan.legs.length ? <div className="mt-7">{plan.legs.map((leg, index) => <div key={leg.id}><TimelineLeg leg={leg} index={index} total={plan.legs.length} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)} />{index < plan.legs.length - 1 && <ConnectionBlock risk={risks[index]} alternativeState={risks[index] ? alternativeStates[connectionKey(risks[index])] : undefined} onShowAlternatives={() => risks[index] && onShowAlternatives(risks[index])} onRetryAlternatives={() => risks[index] && onShowAlternatives(risks[index], true)} />}</div>)}</div> : <EmptyJourney />}</section>;
+}
+
+function TimelineLeg({ leg, index, total, onEdit, onDelete }: { leg: JourneyPlanLeg; index: number; total: number; onEdit?: () => void; onDelete: () => void }) {
+  return <div className="relative flex gap-4 sm:gap-5"><div className="flex w-8 shrink-0 flex-col items-center"><span className="timeline-dot bg-cyan-300 text-slate-950">{index + 1}</span><span className="w-px flex-1 bg-gradient-to-b from-cyan-300/50 to-slate-700" /></div><div className="min-w-0 flex-1 pb-5"><div className="mb-2 flex items-center gap-2"><span className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">{index === 0 ? "Start here" : `Leg ${index + 1}`}</span><span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">{leg.mode === "pnr" ? "Booked" : "Planned"}</span></div><div className="rounded-2xl border border-slate-700/80 bg-slate-950/45 p-4 transition hover:border-cyan-400/40 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><p className="truncate text-lg font-bold text-white">{leg.trainNumber} <span className="font-medium text-slate-400">· {leg.trainName}</span></p><p className="mt-1 text-sm text-slate-400">{leg.source.name || leg.source.code} <span className="px-1 text-cyan-400">→</span> {leg.destination.name || leg.destination.code}</p></div><div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div></div><div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3"><TimeDetail label="Departs" value={leg.departure} code={leg.source.code} /><TimeDetail label="Arrives" value={leg.arrival} code={leg.destination.code} /><TimeDetail label="Travel time" value={leg.durationMinutes ? formatDuration(leg.durationMinutes) : "Unavailable"} code={leg.journeyDate} /></div>{leg.bookingStatus && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-semibold text-emerald-300">Booking status: {leg.bookingStatus}</div>}</div>{index === total - 1 && <div className="mt-3 flex items-center gap-2 text-sm text-slate-400"><span className="h-2 w-2 rounded-full bg-emerald-300" />Final destination: <strong className="text-slate-200">{leg.destination.name || leg.destination.code}</strong></div>}</div></div>;
+}
+
+function ConnectionBlock({ risk, alternativeState, onShowAlternatives, onRetryAlternatives }: { risk?: ConnectionRisk; alternativeState?: AlternativeState; onShowAlternatives: () => void; onRetryAlternatives: () => void }) {
+  if (!risk) return null;
+  const colors = risk.level === "safe" ? "border-emerald-400/25 bg-emerald-400/5" : risk.level === "watch" ? "border-amber-400/30 bg-amber-400/5" : risk.level === "at-risk" ? "border-rose-400/35 bg-rose-400/5" : "border-slate-700 bg-slate-950/35";
+  const riskText = risk.level === "safe" ? "Connection looks comfortable" : risk.level === "watch" ? "Connection needs attention" : risk.level === "at-risk" ? "Connection is at risk" : "Connection data is incomplete";
+  return <div className="relative ml-8 border-l border-dashed border-slate-700 py-4 pl-6 sm:ml-10 sm:pl-8"><div className={`rounded-2xl border p-4 ${colors}`}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Change at</p><p className="mt-1 font-bold text-white">{risk.interchange.name || risk.interchange.code} <span className="font-normal text-slate-500">({risk.interchange.code})</span></p></div><span className={`risk-pill risk-${risk.level}`}>{riskText}</span></div><p className="mt-3 text-sm leading-6 text-slate-300">{risk.explanation}</p><div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500"><span>Scheduled gap: <strong className="text-slate-300">{risk.scheduledBufferMinutes ?? "—"} min</strong></span><span>Transfer allowance: <strong className="text-slate-300">{risk.transferMinutes} min</strong></span><span>Usable buffer: <strong className="text-slate-300">{risk.remainingBufferMinutes ?? "—"} min</strong></span></div><div className="mt-4"><button className="button-secondary" onClick={onShowAlternatives} disabled={alternativeState?.loading}>{alternativeState?.loading ? "Finding fallback trains…" : alternativeState?.loaded ? "Refresh alternatives" : "Show alternative trains"}</button>{alternativeState?.loaded && <AlternativeList state={alternativeState} onRetry={onRetryAlternatives} />}</div></div></div>;
+}
+
+function AlternativeList({ state, onRetry }: { state: AlternativeState; onRetry: () => void }) {
+  return <div className="mt-4 space-y-2 border-t border-slate-700/70 pt-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">Fallback options</p>{state.options.map(({ train, risk }) => <div key={`${train.number}-${train.from.departure}`} className="rounded-xl border border-slate-700 bg-slate-950/55 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p><p className="mt-1 text-xs text-slate-400">{train.from.departure ?? "—"} → {train.to.arrival ?? "—"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p></div>{risk && <span className={`risk-pill risk-${risk.level}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min buffer</span>}</div><p className="mt-2 text-[11px] text-slate-500">Suggestion only. Confirm ticket rules before boarding.</p></div>)}{state.error && <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400"><span>{state.error}</span><button className="font-semibold text-cyan-300 underline" onClick={onRetry}>Try again</button></div>}</div>;
+}
+
+function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; derivedBoarding: Station | null; editingIndex: number | null; trains: Array<{ train: TrainSummary; risk: ConnectionRisk | null }>; suggestedTrainNumber: string | null; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void }) {
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6"><SectionHeading eyebrow={props.editingIndex === null ? "Add a leg" : "Edit a leg"} title={props.derivedBoarding ? `Continue from ${props.derivedBoarding.name}` : "Start your route"} description={props.derivedBoarding ? "Your next boarding station is locked to the previous train's destination." : "Choose your first boarding station, destination, and date."} /><form onSubmit={props.onFind} className="mt-6 space-y-4"><div className="grid gap-3 sm:grid-cols-2"><Field label="Boarding station" value={props.sourceCode} onChange={(value) => props.setFrom(value.toUpperCase())} placeholder="Search city or station code" disabled={Boolean(props.derivedBoarding)} /><Field label="Next destination" value={props.to} onChange={(value) => props.setTo(value.toUpperCase())} placeholder="Search city or station code" /></div><div className="grid gap-3 sm:grid-cols-[1fr_auto]"><DatePicker value={props.date} onChange={props.setDate} /><button className="button self-end px-6" disabled={props.loading === "trains"}>{props.loading === "trains" ? "Searching…" : props.editingIndex === null ? "Find trains" : "Find replacement"}</button></div></form><p className="mt-4 rounded-xl border border-cyan-400/15 bg-cyan-400/5 px-3 py-2 text-xs leading-5 text-slate-400">Pick a date from the calendar, then choose a station suggestion so the search uses the correct railway code.</p>{props.trains.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-white">Available trains</p><p className="text-xs text-slate-500">Select one to add it to the route.</p></div><span className="badge">{props.trains.length} found</span></div><div className="space-y-2">{props.trains.map(({ train, risk }) => <TrainOption key={`${train.number}-${train.from.departure}`} train={train} risk={risk} suggested={props.suggestedTrainNumber === train.number} onSelect={() => props.onSelect(train)} />)}</div></div>}</section>;
 }
 
 function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loading: string; plan: JourneyPlan; onImport: (event: FormEvent) => void; onDelete: (index: number) => void }) {
-  return <section className="grid gap-6 lg:grid-cols-[1fr_1.25fr]"><Panel title="Add a booked journey leg" description="Import one PNR at a time. You can keep adding PNRs to this plan."><form onSubmit={props.onImport} className="space-y-3"><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(e) => props.setPnr(e.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add PNR journey"}</button></form><p className="mt-4 text-sm text-slate-500">Each successful PNR becomes one leg in the final journey review.</p></Panel><Panel title="Imported legs" description="Continue adding PNRs until the journey is complete.">{props.plan.legs.length ? <div className="space-y-3">{props.plan.legs.map((leg, index) => <PlanLeg key={leg.id} leg={leg} index={index} onDelete={() => props.onDelete(index)} />)}</div> : <Empty text="No PNR legs imported yet." />}</Panel></section>;
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked leg. The route view will place connections and fallback options between them." /><form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add booked leg"}</button></form><div className="mt-5 rounded-xl border border-amber-400/15 bg-amber-400/5 p-3 text-xs leading-5 text-slate-400">PNR availability depends on your railway data provider plan. Imported legs remain visible even when live timing data is unavailable.</div>{props.plan.legs.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><p className="text-sm font-bold text-white">Imported in this plan</p><div className="mt-3 space-y-2">{props.plan.legs.map((leg, index) => <div key={leg.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{leg.trainNumber} · {leg.trainName}</p><p className="mt-1 text-xs text-slate-500">{leg.source.code} → {leg.destination.code}</p></div><button className="button-danger" onClick={() => props.onDelete(index)}>Remove</button></div>)}</div></div>}</section>;
 }
 
-function JourneyReview({ plan, onEdit, onDelete }: { plan: JourneyPlan; onEdit?: (index: number) => void; onDelete: (index: number) => void }) { return <Panel title="Final journey details" description={plan.legs.length ? `${plan.legs.length} leg${plan.legs.length === 1 ? "" : "s"} in this journey. Review or edit before continuing.` : "Your selected legs will appear here as you build the journey."}>{plan.legs.length ? <div className="space-y-3">{plan.legs.map((leg, index) => <PlanLeg key={leg.id} leg={leg} index={index} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)} />)}</div> : <Empty text="No journey legs selected yet." />}</Panel>; }
-function PlanLeg({ leg, index, onEdit, onDelete }: { leg: JourneyPlanLeg; index: number; onEdit?: () => void; onDelete: () => void }) { return <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-950/50 p-4 sm:flex-row sm:items-center sm:justify-between"><div><div className="flex flex-wrap items-center gap-2"><span className="badge">Leg {index + 1} · {leg.mode === "pnr" ? "PNR" : "Planned"}</span><p className="font-semibold">{leg.trainNumber} · {leg.trainName}</p></div><p className="mt-1 text-sm text-slate-300">{leg.source.name || leg.source.code} → {leg.destination.name || leg.destination.code}</p><p className="mt-1 text-xs text-slate-500">{leg.journeyDate}{leg.departure || leg.arrival ? ` · ${leg.departure ?? "—"} → ${leg.arrival ?? "—"}` : ""}{leg.bookingStatus ? ` · ${leg.bookingStatus}` : ""}</p></div><div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div></div>; }
-function Panel({ title, description, children }: { title: string; description: string; children: ReactNode }) { return <section className="rounded-3xl border border-slate-800 bg-slate-900 p-5 shadow-xl sm:p-7"><h2 className="text-xl font-semibold">{title}</h2><p className="mt-1 text-sm text-slate-400">{description}</p><div className="mt-5">{children}</div></section>; }
-function Empty({ text }: { text: string }) { return <div className="rounded-xl border border-dashed border-slate-700 px-4 py-8 text-center text-sm text-slate-500">{text}</div>; }
+function TrainOption({ train, risk, suggested, onSelect }: { train: TrainSummary; risk: ConnectionRisk | null; suggested: boolean; onSelect: () => void }) {
+  return <button onClick={onSelect} className={`w-full rounded-2xl border p-4 text-left transition ${suggested ? "border-cyan-300 bg-cyan-300/10 shadow-lg shadow-cyan-950/30" : "border-slate-700 bg-slate-950/35 hover:border-slate-500"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p>{suggested && <span className="badge bg-cyan-300 text-slate-950">Suggested</span>}</div><p className="mt-2 text-sm text-slate-300">{train.from.departure ?? "—"} <span className="px-1 text-cyan-400">→</span> {train.to.arrival ?? "—"}</p><p className="mt-1 text-xs text-slate-500">{train.type || "Train service"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p>{risk && <p className={`mt-3 text-xs font-bold uppercase tracking-wide ${riskColor(risk.level)}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min usable buffer</p>}</div><span className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300">Select</span></div></button>;
+}
+
+function EmptyJourney() { return <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/20 px-6 text-center"><div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-300/10 text-2xl text-cyan-300">↕</div><h3 className="mt-5 text-lg font-bold text-white">Your route is waiting</h3><p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">Search for your first train or import a booked leg. Each connection will appear here as a simple vertical journey.</p></div>; }
+function SectionHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) { return <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">{eyebrow}</p><h2 className="mt-2 text-2xl font-bold tracking-tight text-white">{title}</h2><p className="mt-2 text-sm leading-6 text-slate-400">{description}</p></div>; }
+function DatePicker({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const selected = value ? parseDate(value) : null;
+  const [open, setOpen] = useState(false);
+  const [month, setMonth] = useState(() => new Date(1970, 0, 1));
+  const firstDay = new Date(month.getFullYear(), month.getMonth(), 1).getDay();
+  const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const monthName = month.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const label = selected ? selected.toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "Choose journey date";
+  const choose = (day: number) => { const picked = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`; onChange(picked); setOpen(false); };
+  return <div className="relative"><label className="label">Journey date</label><button type="button" className="date-trigger" onClick={() => { const current = value ? parseDate(value) : new Date(); setMonth(new Date(current.getFullYear(), current.getMonth(), 1)); setOpen((isOpen) => !isOpen); }}><span className="date-icon">▣</span><span className={value ? "text-slate-100" : "text-slate-500"}>{label}</span><span className="ml-auto text-xs text-slate-500">⌄</span></button>{open && <div className="calendar-popover absolute left-0 top-[4.35rem] z-40 w-[min(19rem,calc(100vw-3rem))] rounded-2xl border border-slate-700 bg-[#101d2e] p-4 shadow-2xl"><div className="flex items-center justify-between"><button type="button" className="calendar-nav" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>‹</button><p className="text-sm font-bold text-white">{monthName}</p><button type="button" className="calendar-nav" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>›</button></div><div className="mt-4 grid grid-cols-7 text-center text-[10px] font-bold uppercase text-slate-600">{["S", "M", "T", "W", "T", "F", "S"].map((day, index) => <span key={`${day}-${index}`}>{day}</span>)}</div><div className="mt-2 grid grid-cols-7 gap-1 text-center">{Array.from({ length: firstDay }).map((_, index) => <span key={`empty-${index}`} />)}{Array.from({ length: days }, (_, index) => index + 1).map((day) => { const dayValue = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`; return <button type="button" key={dayValue} className={`calendar-day ${dayValue === value ? "calendar-day-selected" : ""}`} onClick={() => choose(day)}>{day}</button>; })}</div><button type="button" className="mt-4 w-full rounded-lg border border-cyan-400/20 bg-cyan-400/5 px-3 py-2 text-xs font-bold text-cyan-300 hover:bg-cyan-400/10" onClick={() => { const now = new Date(); setMonth(new Date(now.getFullYear(), now.getMonth(), 1)); onChange(todayLocal()); setOpen(false); }}>Use today</button></div>}</div>;
+}
+
+function parseDate(value: string) { const [year, month, day] = value.split("-").map(Number); return new Date(year, month - 1, day); }
+
+function Field({ label, value, onChange, placeholder, disabled = false }: { label: string; value: string; onChange: (value: string) => void; placeholder: string; disabled?: boolean }) {
+  const [matches, setMatches] = useState<Station[]>([]);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (disabled || value.trim().length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/stations?q=${encodeURIComponent(value.trim())}`, { signal: controller.signal });
+        if (!response.ok) return;
+        const body = await response.json() as { data?: Station[] };
+        setMatches((body.data ?? []).slice(0, 5)); setOpen(true);
+      } catch { /* Ignore aborted or unavailable suggestions; train search still handles the final request. */ }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [disabled, value]);
+
+  const visibleMatches = disabled || value.trim().length < 2 ? [] : matches;
+  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => setOpen(visibleMatches.length > 0)} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && visibleMatches.length > 0 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-30 overflow-hidden rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl"><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name}</strong><small>Railway station</small></span><span className="text-slate-600">›</span></button>)}</div>}</div>;
+}
+function TimeDetail({ label, value, code }: { label: string; value: string | null; code: string }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p><p className="mt-0.5 text-xs text-slate-500">{code}</p></div>; }
+function stationSummary(station: Station) { return `${station.name || station.code} (${station.code})`; }
+function formatDuration(minutes: number) { const hours = Math.floor(minutes / 60); const remaining = minutes % 60; return hours ? `${hours}h ${remaining ? `${remaining}m` : ""}`.trim() : `${remaining}m`; }
+function riskColor(level: ConnectionRisk["level"]) { return level === "safe" ? "text-emerald-300" : level === "watch" ? "text-amber-300" : level === "at-risk" ? "text-rose-300" : "text-slate-400"; }

@@ -1,157 +1,252 @@
-# JourneyPilot --- Development Plan
+# JourneyPilot — Fog Mode Hackathon Plan
 
-## Phase 1: Journey Planning
+## Product goal
 
-### 1. Train Search Between Stations
+JourneyPilot helps a passenger avoid missing a train connection during
+winter fog and other delays.
 
-- Search trains between a boarding station and the next station for a
-  selected journey date.
-- Show train number, name, departure and arrival times, duration,
-  distance, and running days.
-- Handle empty results, invalid station/date input, rate limits, and
-  provider failures.
+The core user story is:
 
-### 2. PNR Journey Import
+> A passenger has a multi-leg journey. The first train is delayed or its
+> information is uncertain. JourneyPilot explains whether the connection is
+> still safe and suggests what the passenger can do next.
 
-- Accept one PNR at a time and add each successful lookup as a journey
-  leg.
-- Allow the user to keep adding PNRs to the same journey plan.
-- Convert provider data into a stable internal leg model containing the
-  train, journey date, boarding point, destination, and booking status.
-- Do not retain raw PNR values or unnecessary passenger information.
-- Handle invalid PNRs, unavailable PNR access, and provider failures.
+The product must focus on one clear decision:
 
-### 3. Manual Multi-Leg Journey Builder
+**Can I still make my next train, and what should I do if I cannot?**
 
-- Let the user start with a boarding station and the next station.
-- Search trains for the current leg and let the user select one train.
-- Automatically use the selected train's destination as the boarding
-  station for the next leg.
-- Let the user keep adding legs such as Lucknow → Delhi → Gwalior →
-  another destination.
-- Keep each selected leg independent so it can be edited or removed.
-
-### 4. Journey Review and Editing
-
-- Show the complete ordered journey as a list of legs.
-- Display the selected train, source, destination, date, timings, and
-  booking status for every leg.
-- Allow manual legs to be edited by searching and selecting a different
-  train or destination.
-- Allow imported legs to be removed and re-imported when their booking
-  details change.
-- Allow the user to restart the plan without mixing data from an older
-  draft.
-
-### 5. Railway Provider Boundary and Extensibility
-
-- Encapsulate train search and PNR lookup behind a provider interface.
-- Convert provider responses into JourneyPilot's internal models before
-  they reach the UI.
-- Keep provider-specific paths, authentication, error mapping, and
-  response parsing inside the adapter.
-- Make adding another provider a registry/adapter change rather than a
-  UI or journey-model rewrite.
-- Handle timeouts, rate limits, unavailable services, and stable error
-  responses at the provider boundary.
-- Keep the journey planner independent from whether a leg came from a
-  PNR or a manually selected train.
+The application should remain provider-independent. Railway API responses are
+converted into internal JourneyPilot models before reaching the UI or risk
+logic.
 
 ---
 
-## Phase 2: Journey Intelligence
+## Phase 1 — Journey setup and real-world testing
 
-### 1. Live Train Tracking Module
+Phase 1 establishes the journey data that every later feature depends on.
+Testing will use real journeys manually and real booked journeys through PNR
+imports. The disruption simulator is intentionally postponed until these flows
+are reliable.
 
-- Fetch the latest available running status for a train on a journey
-  date.
-- Display current location, last reported station, next station,
-  delay, and estimated arrival.
-- Display data freshness and indicate when live tracking is
-  unavailable.
-- Reuse cached status for users tracking the same train and date.
+### 1. Manual journey creation
 
-### 2. Journey Monitoring Module
+- Let a user enter the first boarding station and the next station.
+- Search trains for that leg on a selected journey date.
+- Let the user choose one train from the results.
+- Make the selected train's destination the boarding station for the next leg.
+- Continue building connected legs such as:
+  - Lucknow → Delhi
+  - Delhi → Gwalior
+  - Gwalior → another destination
+- Preserve each selected leg as an independent internal object.
+- Allow the user to edit a leg by changing its destination, date, or train.
+- Allow the user to remove a leg and continue from the previous valid leg.
 
-- Monitor active journey legs.
-- Refresh train status at controlled intervals.
-- Stop monitoring completed journeys and journeys that are not yet
-  active.
-- Handle provider failures and rate limits without unnecessary
-  repeated requests.
+### 2. PNR journey import
 
-### 3. Delay and Risk Analysis Module
+- Let the user enter a PNR for an already-booked journey leg.
+- Convert the provider response into JourneyPilot's internal leg model.
+- Allow multiple PNRs to be added to one journey plan.
+- Display train, journey date, boarding point, destination, and booking status.
+- Do not retain the raw PNR value or unnecessary passenger information.
+- Handle provider-unavailable PNR access clearly.
+- Let the user remove an imported leg and re-import it when booking details
+  change.
 
-- Compare live estimates with scheduled timings.
-- Estimate arrival time at the destination or interchange station.
-- Calculate connection buffer after accounting for transfer time.
-- Classify connections as low, medium, or high risk using configurable
-  application thresholds.
-- Explain the factors contributing to each risk result.
+### 3. Journey plan model
 
-### 4. Notification Module
+- Represent one complete journey as an ordered list of journey legs.
+- Support two leg origins:
+  - `manual`: selected by the user from train search results
+  - `pnr`: imported from a booking
+- Store only stable internal models, not provider-specific response objects.
+- Keep plan editing operations in a journey-plan service instead of embedding
+  business rules inside React components.
+- Keep the first version as a draft/session flow; add user persistence only
+  when the core experience is proven.
 
-- Generate notifications for delays, risky connections, cancellations,
-  and major journey updates.
-- Prevent duplicate notifications for the same event.
-- Show notifications in the user's dashboard.
-- Support read and unread notification states.
+### 4. Phase 1 acceptance test
 
-### 5. Alternative Journey Module
-
-- Search for alternative trains or routes when a journey is disrupted.
-- Compare estimated arrival time, total duration, transfers, and
-  connection feasibility.
-- Suggest alternatives from the affected point onward.
-- Clearly state that an alternative suggestion does not change the
-  user's ticket or guarantee permission to board another train.
+- Create a real manual journey with at least two connected legs.
+- Change the selected train for one leg and verify the final plan updates.
+- Remove a middle leg and verify the route remains editable.
+- Import one PNR and then add a second PNR to the same plan when provider
+  access is available.
+- Confirm invalid input and provider errors are visible and understandable.
+- Confirm the final review shows the legs in the correct order.
 
 ---
 
-## Phase 3: Predictive Travel Intelligence
+## Phase 2 — Connection risk intelligence
 
-### 1. Historical Data Collection Module
+This phase turns JourneyPilot from a journey builder into Fog Mode.
 
-- Collect and organise historical train running and delay data from
-  permitted sources.
-- Store features such as train, route, station, scheduled time, date,
-  and observed delay.
-- Validate, clean, and prepare data for model training.
+### 1. Connection buffer calculation
 
-### 2. Delay Prediction Module
+- Identify interchange stations between consecutive legs.
+- Compare the estimated arrival of the first leg with the departure of the
+  next leg.
+- Apply a configurable transfer allowance for changing platforms or moving
+  through the station.
+- Calculate the remaining connection buffer.
+- Explain the calculation in plain language.
 
-- Train a machine-learning model to estimate delays at upcoming
-  stations or the destination.
-- Use historical running data and relevant contextual features where
-  available.
-- Return predicted delay, expected arrival time, and prediction
-  confidence or uncertainty.
-- Evaluate predictions on time-separated test data and track model
-  performance.
+Example:
 
-### 3. Predictive Risk Analysis Module
+```text
+Train arrives: 08:42
+Transfer allowance: 12 minutes
+Next train departs: 09:00
+Usable buffer: 6 minutes
+Risk: High
+```
 
-- Use predicted arrival times alongside current live delay.
-- Estimate the likelihood that a passenger will miss a connection.
-- Update journey risk as new live observations become available.
-- Explain whether a risk estimate is based on live observations, model
-  predictions, or both.
+### 2. Risk classification
 
-### 4. Intelligent Route Planning Module
+- Classify each connection as:
+  - Safe
+  - Watch
+  - At risk
+- Use configurable thresholds rather than hard-coded values in the UI.
+- Explain the factors behind every classification:
+  - Current delay
+  - Scheduled buffer
+  - Transfer allowance
+  - Data freshness
+  - Missing or uncertain provider data
+- Distinguish clearly between scheduled, observed, and estimated values.
 
-- Represent stations as nodes and train services as time-dependent
-  connections.
-- Find feasible routes for a selected date and departure time.
-- Compare routes by arrival time, journey duration, transfers, and
-  predicted disruption.
-- Return multiple viable route options where possible.
+### 3. Passenger-facing result
 
-### 5. Dynamic Replanning Module
+- Show one primary status for the next connection.
+- Show the reason for that status.
+- Show the latest known train position or delay when available.
+- Tell the passenger when data is stale or unavailable.
+- Give a clear next action rather than only showing numbers.
 
-- Recalculate the remaining journey when a train is delayed,
-  cancelled, or disrupted.
-- Support partial replanning from the next feasible station.
-- Support full replanning from the original source to the destination.
-- Preserve completed journey legs and identify proposed replacement
-  legs.
-- Show the reason for each replanning suggestion.
+---
+
+## Phase 3 — Disruption response and alternatives
+
+### 1. Alternative train suggestions
+
+- Search for the next feasible service from the interchange station.
+- Compare departure time, arrival time, duration, and transfer requirements.
+- Show why an alternative is suggested.
+- Mark alternatives as suggestions only; they do not change a ticket or
+  guarantee permission to board.
+
+### 2. Explicit demo simulator
+
+The simulator will be added after real manual and PNR flows work.
+
+- Provide controlled scenarios for the recorded demo:
+  - On time
+  - 10-minute delay
+  - 25-minute delay
+  - Cancelled service
+  - Live data unavailable
+- Clearly label simulated events as demo scenarios.
+- Recalculate the connection risk after each scenario change.
+- Show the alternative service when the original connection becomes unsafe.
+- Make the full Fog Mode story reproducible in under three minutes.
+
+The simulator is for reliable demonstration and testing. It must not pretend
+that simulated data is live railway data.
+
+---
+
+## Phase 4 — AWS-powered monitoring and notifications
+
+AWS must perform real product work and be visible in the application and demo.
+
+### Suggested architecture
+
+- **DynamoDB**: journey plans, legs, risk state, event history, and notification
+  deduplication.
+- **Lambda**: connection-risk calculation and disruption processing.
+- **EventBridge**: controlled monitoring schedule for active journeys.
+- **SNS**: delay and connection-risk notifications.
+- **Amplify Hosting**: deploy the Next.js application for the shareable demo.
+
+### Monitoring behavior
+
+- Monitor only active journey legs.
+- Stop monitoring completed or inactive journeys.
+- Avoid repeated provider calls when data is fresh or quota is low.
+- Record data freshness and the reason for every risk update.
+- Prevent duplicate notifications for the same delay event.
+
+### Provider resilience
+
+- Keep RailRadar behind the provider interface.
+- Add a second provider by implementing the same interface and registering
+  the adapter.
+- Handle provider timeout, rate limit, invalid input, unavailable data, and
+  authentication errors consistently.
+- Use cached or explicitly simulated data when live data is unavailable.
+- Never make the risk engine depend directly on RailRadar field names.
+
+---
+
+## Phase 5 — UI and user experience upgrade
+
+The existing single-page interface will be redesigned around the Fog Mode
+workflow rather than around generic API forms.
+
+### Journey setup experience
+
+- Clear choice between:
+  - Create a new journey
+  - Import an existing journey with PNRs
+- Step-by-step leg builder for manual journeys.
+- Automatic visual connection between consecutive legs.
+- Strong empty, loading, error, and provider-unavailable states.
+- Clear edit, remove, continue, and start-over actions.
+
+### Risk-first dashboard
+
+- Make the next connection status the most prominent element.
+- Use simple Safe, Watch, and At-risk visual states.
+- Show the reason before showing technical details.
+- Show scheduled time, estimated time, buffer, and data freshness together.
+- Make the recommended next action obvious on a mobile screen.
+
+### Demo usability
+
+- A new user should understand the product without explanation.
+- The primary workflow should be completable in a few clicks.
+- The interface should work well on a phone because passengers use it while
+  travelling.
+- The recorded demo should show the user journey, not an API response dump.
+
+---
+
+## Phase 6 — Submission and proof
+
+- Deploy a working version with a public URL.
+- Keep a public repository with clear setup instructions.
+- Record a YouTube demo shorter than three minutes.
+- Show:
+  1. Who the passenger is and what problem they have.
+  2. Manual or PNR journey setup.
+  3. A delayed connection.
+  4. Risk explanation.
+  5. Alternative service or recommended action.
+  6. Where AWS is performing the work.
+- Write a short technical article covering the problem, architecture, AWS
+  decisions, provider limitations, and what was learned.
+- List AI coding tools and third-party libraries used.
+- Credit all external code, data sources, and open-source components.
+
+---
+
+## Definition of success
+
+JourneyPilot is successful when a passenger can enter or import a realistic
+multi-leg journey and receive a clear, explainable answer to:
+
+> “Is my next connection still safe, and what should I do now?”
+
+The project should prioritize one complete, reliable Fog Mode experience over
+many incomplete railway features.

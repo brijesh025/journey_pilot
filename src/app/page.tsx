@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { fetchAuthSession } from "aws-amplify/auth";
 import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Station, TrainSummary } from "@/lib/journey/types";
 import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
@@ -9,6 +10,16 @@ import AuthGate, { useAuth } from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
 type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[] };
+type SavedTrip = { plan: JourneyPlan; updatedAt: string };
+
+async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+  const session = await fetchAuthSession();
+  const token = session.tokens?.idToken?.toString();
+  if (!token) throw new Error("Your sign-in session expired. Please sign in again.");
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  return fetch(input, { ...init, headers });
+}
 
 function todayLocal() { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
 
@@ -35,7 +46,58 @@ function JourneyPlanner() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [pnr, setPnr] = useState("");
   const [alternativeStates, setAlternativeStates] = useState<Record<string, AlternativeState>>({});
+  const [savedTrips, setSavedTrips] = useState<SavedTrip[]>([]);
+  const [tripMessage, setTripMessage] = useState("");
+  const [tripLoading, setTripLoading] = useState(false);
+  const cloudReady = useRef(false);
+  const firstPlanLoad = useRef(false);
   const requestedAlternatives = useRef(new Set<string>());
+
+  useEffect(() => {
+    let cancelled = false;
+    cloudReady.current = false;
+    if (status !== "authenticated") {
+      setSavedTrips([]);
+      return;
+    }
+    setTripLoading(true);
+    setTripMessage("Loading your saved journeys…");
+    authenticatedFetch("/api/trips")
+      .then((response) => readJson<{ data: SavedTrip[] }>(response))
+      .then(({ data }) => {
+        if (cancelled) return;
+        const ordered = [...data].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        setSavedTrips(ordered);
+        if (ordered[0]?.plan) setPlan(ordered[0].plan);
+        cloudReady.current = true;
+        firstPlanLoad.current = true;
+        setTripMessage(ordered.length ? "Saved journeys loaded." : "Your journeys will save to your account.");
+      })
+      .catch((loadError) => {
+        if (!cancelled) setTripMessage(loadError instanceof Error ? loadError.message : "Could not load saved journeys.");
+      })
+      .finally(() => { if (!cancelled) setTripLoading(false); });
+    return () => { cancelled = true; };
+  }, [status]);
+
+  useEffect(() => {
+    if (status !== "authenticated" || !cloudReady.current || !firstPlanLoad.current || !plan.legs.length) return;
+    const timer = window.setTimeout(() => {
+      setTripMessage("Saving journey…");
+      authenticatedFetch("/api/trips", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan }),
+      })
+        .then((response) => readJson<{ data: { tripId: string } }>(response))
+        .then(() => {
+          setSavedTrips((current) => [{ plan, updatedAt: new Date().toISOString() }, ...current.filter((trip) => trip.plan.id !== plan.id)]);
+          setTripMessage("Journey saved to your account.");
+        })
+        .catch((saveError) => setTripMessage(saveError instanceof Error ? saveError.message : "Could not save journey."));
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [plan, status]);
 
   useEffect(() => {
     if (!date) {
@@ -131,6 +193,15 @@ function JourneyPlanner() {
     setPlan(createJourneyPlan(mode)); setTrains([]); setEditingIndex(null); setFrom(""); setTo(""); setDate(todayLocal()); setPnr(""); setError("");
   }
 
+  async function removeSavedTrip(tripId: string) {
+    try {
+      await readJson(await authenticatedFetch(`/api/trips?tripId=${encodeURIComponent(tripId)}`, { method: "DELETE" }));
+      setSavedTrips((current) => current.filter((trip) => trip.plan.id !== tripId));
+      if (plan.id === tripId) setPlan(createJourneyPlan(mode));
+      setTripMessage("Saved journey deleted.");
+    } catch (deleteError) { setTripMessage(deleteError instanceof Error ? deleteError.message : "Could not delete journey."); }
+  }
+
   return <main className="min-h-screen bg-[#07111f] px-4 py-5 text-slate-100 sm:px-8 sm:py-8">
     <div className="mx-auto max-w-7xl space-y-6">
       <header className="relative overflow-hidden rounded-2xl border border-cyan-400/15 bg-gradient-to-r from-[#10283e] to-[#0b1a2b] px-5 py-6 shadow-xl sm:px-8">
@@ -142,12 +213,13 @@ function JourneyPlanner() {
 
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#0c1828] p-2 sm:flex-row sm:items-center">
         <div className="flex flex-1 gap-1 rounded-xl bg-slate-950/45 p-1"><button className={mode === "manual" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("manual")}>Create journey</button><button className={mode === "pnr" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("pnr")}>Import with PNR</button></div>
-        <button className="button-secondary px-4 py-2.5" onClick={startNewPlan}>Start over</button>
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+      {status === "authenticated" && <section className="rounded-2xl border border-cyan-400/15 bg-[#0c1828] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-white">Your saved journeys</h2><p className="mt-1 text-xs text-slate-400" aria-live="polite">{tripLoading ? "Loading…" : tripMessage}</p></div><span className="text-xs text-slate-500">{savedTrips.length} saved</span></div>{savedTrips.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{savedTrips.map((trip) => <div key={trip.plan.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${trip.plan.id === plan.id ? "border-cyan-400/40 bg-cyan-400/10" : "border-slate-700 bg-slate-950/30"}`}><button className="text-left text-xs text-slate-200" onClick={() => { setPlan(trip.plan); setMode(trip.plan.mode); }}>{trip.plan.legs[0]?.source.code} → {trip.plan.legs.at(-1)?.destination.code} <span className="text-slate-500">({trip.plan.legs.length} legs)</span></button><button className="text-xs text-rose-300" aria-label="Delete saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>×</button></div>)}</div>}</section>}
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
         <JourneyTimeline plan={plan} risks={reviewRisks} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />
-        {mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={derivedBoarding} editingIndex={editingIndex} trains={optionRisks} suggestedTrainNumber={suggestedTrainNumber} loading={loading} onFind={findNextTrains} onSelect={selectTrain} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} />}
+        {mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={derivedBoarding} editingIndex={editingIndex} trains={optionRisks} suggestedTrainNumber={suggestedTrainNumber} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}
       </div>
     </div>
   </main>;
@@ -173,12 +245,28 @@ function AlternativeList({ state, onRetry }: { state: AlternativeState; onRetry:
   return <div className="mt-4 space-y-2 border-t border-slate-700/70 pt-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">Fallback options</p>{state.options.map(({ train, risk }) => <div key={`${train.number}-${train.from.departure}`} className="rounded-xl border border-slate-700 bg-slate-950/55 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p><p className="mt-1 text-xs text-slate-400">{train.from.departure ?? "—"} → {train.to.arrival ?? "—"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p></div>{risk && <span className={`risk-pill risk-${risk.level}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min buffer</span>}</div><p className="mt-2 text-[11px] text-slate-500">Suggestion only. Confirm ticket rules before boarding.</p></div>)}{state.error && <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400"><span>{state.error}</span><button className="font-semibold text-cyan-300 underline" onClick={onRetry}>Try again</button></div>}</div>;
 }
 
-function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; derivedBoarding: Station | null; editingIndex: number | null; trains: Array<{ train: TrainSummary; risk: ConnectionRisk | null }>; suggestedTrainNumber: string | null; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void }) {
-  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6"><SectionHeading eyebrow={props.editingIndex === null ? "Add a leg" : "Edit a leg"} title={props.derivedBoarding ? `Continue from ${props.derivedBoarding.name}` : "Start your route"} description={props.derivedBoarding ? "Your next boarding station is locked to the previous train's destination." : "Choose your first boarding station, destination, and date."} /><form onSubmit={props.onFind} className="mt-6 space-y-4"><div className="grid gap-3 sm:grid-cols-2"><Field label="Boarding station" value={props.sourceCode} onChange={(value) => props.setFrom(value.toUpperCase())} placeholder="Search city or station code" disabled={Boolean(props.derivedBoarding)} /><Field label="Next destination" value={props.to} onChange={(value) => props.setTo(value.toUpperCase())} placeholder="Search city or station code" /></div><div className="grid gap-3 sm:grid-cols-[1fr_auto]"><DatePicker value={props.date} onChange={props.setDate} /><button className="button self-end px-6" disabled={props.loading === "trains"}>{props.loading === "trains" ? "Searching…" : props.editingIndex === null ? "Find trains" : "Find replacement"}</button></div></form><p className="mt-4 rounded-xl border border-cyan-400/15 bg-cyan-400/5 px-3 py-2 text-xs leading-5 text-slate-400">Pick a date from the calendar, then choose a station suggestion so the search uses the correct railway code.</p>{props.trains.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-white">Available trains</p><p className="text-xs text-slate-500">Select one to add it to the route.</p></div><span className="badge">{props.trains.length} found</span></div><div className="space-y-2">{props.trains.map(({ train, risk }) => <TrainOption key={`${train.number}-${train.from.departure}`} train={train} risk={risk} suggested={props.suggestedTrainNumber === train.number} onSelect={() => props.onSelect(train)} />)}</div></div>}</section>;
+function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; derivedBoarding: Station | null; editingIndex: number | null; trains: Array<{ train: TrainSummary; risk: ConnectionRisk | null }>; suggestedTrainNumber: string | null; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void; onStartOver: () => void }) {
+  return <section className="rounded-[2rem] border border-slate-800 bg-gradient-to-b from-[#102034] to-[#0c1828] p-5 shadow-xl sm:p-6">
+    <div className="flex items-start justify-between gap-3">
+      <SectionHeading eyebrow={props.editingIndex === null ? "Add a leg" : "Edit a leg"} title={props.derivedBoarding ? `Continue from ${props.derivedBoarding.name}` : "Start your route"} description={props.derivedBoarding ? "Your next boarding station is locked to the previous train's destination." : "Choose your first boarding station, destination, and date."} />
+      <button type="button" className="button-secondary shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button>
+    </div>
+    <form onSubmit={props.onFind} className="mt-6 space-y-4">
+      <div className="space-y-4"><Field label="Boarding station" value={props.sourceCode} onChange={(value) => props.setFrom(value.toUpperCase())} placeholder="Search city or station name" disabled={Boolean(props.derivedBoarding)} /><Field label="Next destination" value={props.to} onChange={(value) => props.setTo(value.toUpperCase())} placeholder="Search city or station name" /></div>
+      <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><DatePicker value={props.date} onChange={props.setDate} /><button className="button self-end px-6" disabled={props.loading === "trains"}>{props.loading === "trains" ? "Searching…" : props.editingIndex === null ? "Find trains" : "Find replacement"}</button></div>
+    </form>
+    <p className="mt-4 rounded-xl border border-cyan-400/15 bg-cyan-400/5 px-3 py-2 text-xs leading-5 text-slate-400">Choose a station from the suggestions so we search using the correct railway station code.</p>
+    {props.trains.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-white">Available trains</p><p className="text-xs text-slate-500">Select one to add it to the route.</p></div><span className="badge">{props.trains.length} found</span></div><div className="space-y-2">{props.trains.map(({ train, risk }) => <TrainOption key={`${train.number}-${train.from.departure}`} train={train} risk={risk} suggested={props.suggestedTrainNumber === train.number} onSelect={() => props.onSelect(train)} />)}</div></div>}
+  </section>;
 }
 
-function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loading: string; plan: JourneyPlan; onImport: (event: FormEvent) => void; onDelete: (index: number) => void }) {
-  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked leg. The route view will place connections and fallback options between them." /><form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add booked leg"}</button></form><div className="mt-5 rounded-xl border border-amber-400/15 bg-amber-400/5 p-3 text-xs leading-5 text-slate-400">PNR availability depends on your railway data provider plan. Imported legs remain visible even when live timing data is unavailable.</div>{props.plan.legs.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><p className="text-sm font-bold text-white">Imported in this plan</p><div className="mt-3 space-y-2">{props.plan.legs.map((leg, index) => <div key={leg.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{leg.trainNumber} · {leg.trainName}</p><p className="mt-1 text-xs text-slate-500">{leg.source.code} → {leg.destination.code}</p></div><button className="button-danger" onClick={() => props.onDelete(index)}>Remove</button></div>)}</div></div>}</section>;
+function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loading: string; plan: JourneyPlan; onImport: (event: FormEvent) => void; onDelete: (index: number) => void; onStartOver: () => void }) {
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6">
+    <div className="flex items-start justify-between gap-3"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked leg. The route view will place connections and fallback options between them." /><button type="button" className="button-secondary shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button></div>
+    <form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add booked leg"}</button></form>
+    <div className="mt-5 rounded-xl border border-amber-400/15 bg-amber-400/5 p-3 text-xs leading-5 text-slate-400">PNR availability depends on your railway data provider plan. Imported legs remain visible even when live timing data is unavailable.</div>
+    {props.plan.legs.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><p className="text-sm font-bold text-white">Imported in this plan</p><div className="mt-3 space-y-2">{props.plan.legs.map((leg, index) => <div key={leg.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{leg.trainNumber} · {leg.trainName}</p><p className="mt-1 text-xs text-slate-500">{leg.source.code} → {leg.destination.code}</p></div><button className="button-danger" onClick={() => props.onDelete(index)}>Remove</button></div>)}</div></div>}
+  </section>;
 }
 
 function TrainOption({ train, risk, suggested, onSelect }: { train: TrainSummary; risk: ConnectionRisk | null; suggested: boolean; onSelect: () => void }) {
@@ -220,7 +308,7 @@ function Field({ label, value, onChange, placeholder, disabled = false }: { labe
   }, [disabled, value]);
 
   const visibleMatches = disabled || value.trim().length < 2 ? [] : matches;
-  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => setOpen(visibleMatches.length > 0)} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && visibleMatches.length > 0 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-30 overflow-hidden rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl"><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name}</strong><small>Railway station</small></span><span className="text-slate-600">›</span></button>)}</div>}</div>;
+  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => setOpen(visibleMatches.length > 0)} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && visibleMatches.length > 0 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-40 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl"><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name || station.code}</strong><small>{station.city ? `${station.city} · Railway station` : "Railway station"}</small></span><span aria-hidden="true" className="text-slate-500">›</span></button>)}</div>}</div>;
 }
 function TimeDetail({ label, value, code }: { label: string; value: string | null; code: string }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p><p className="mt-0.5 text-xs text-slate-500">{code}</p></div>; }
 function stationSummary(station: Station) { return `${station.name || station.code} (${station.code})`; }

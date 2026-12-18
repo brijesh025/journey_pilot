@@ -26,10 +26,10 @@ body { background: #07111f; color: #f8fafc; font-family: Arial, Helvetica, sans-
 .risk-at-risk { @apply border-rose-400/30 bg-rose-400/10 text-rose-300; }
 .risk-unknown { @apply border-slate-600 bg-slate-800/60 text-slate-300; }
 .station-option { @apply flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition hover:bg-cyan-400/10; }
-.station-option span:last-child { @apply min-w-0 flex-1; }
+.station-option > span:last-child { @apply shrink-0 pl-2; }
 .station-code { @apply min-w-[3.5rem] rounded-md bg-cyan-400/10 px-2 py-1 text-center text-[10px] font-black tracking-wide text-cyan-300; }
 .station-name { @apply flex min-w-0 flex-1 flex-col; }
-.station-name strong { @apply truncate text-sm font-semibold text-slate-100; }
+.station-name strong { @apply break-words text-sm font-semibold leading-5 text-slate-100; }
 .station-name small { @apply mt-0.5 text-[10px] text-slate-500; }
 .station-menu { animation: station-menu-in 120ms ease-out; }
 @keyframes station-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }

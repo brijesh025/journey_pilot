@@ -5,6 +5,7 @@ import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Stat
 import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
+import AuthGate from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
 type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[] };
@@ -18,6 +19,10 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 export default function Home() {
+  return <AuthGate><JourneyPlanner /></AuthGate>;
+}
+
+function JourneyPlanner() {
   const [plan, setPlan] = useState<JourneyPlan>({ id: "draft", mode: "manual", legs: [] });
   const [mode, setMode] = useState<JourneyPlan["mode"]>("manual");
   const [error, setError] = useState("");

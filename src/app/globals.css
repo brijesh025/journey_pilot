@@ -10,6 +10,7 @@ body { background: #07111f; color: #f8fafc; font-family: Arial, Helvetica, sans-
 .field { @apply rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-cyan-400; }
 .date-trigger { @apply flex min-h-[42px] w-full items-center gap-3 rounded-xl border border-slate-700 bg-slate-950 px-3 text-left text-sm outline-none transition hover:border-slate-500 focus:border-cyan-400; }
 .date-icon { @apply flex h-6 w-6 items-center justify-center rounded-md bg-cyan-400/10 text-xs text-cyan-300; }
+.password-toggle { @apply absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-cyan-300 transition hover:text-cyan-200; }
 .button { @apply rounded-xl bg-cyan-400 px-4 py-2 text-sm font-bold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-50; }
 .button-secondary { @apply rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-cyan-400 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-50; }
 .button-danger { @apply rounded-lg border border-rose-500/40 px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-950/40; }

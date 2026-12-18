@@ -5,7 +5,7 @@ import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Stat
 import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
-import AuthGate from "@/components/AuthGate";
+import AuthGate, { useAuth } from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
 type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[] };
@@ -23,6 +23,7 @@ export default function Home() {
 }
 
 function JourneyPlanner() {
+  const { status, guestName, openGuestPrompt } = useAuth();
   const [plan, setPlan] = useState<JourneyPlan>({ id: "draft", mode: "manual", legs: [] });
   const [mode, setMode] = useState<JourneyPlan["mode"]>("manual");
   const [error, setError] = useState("");
@@ -88,7 +89,9 @@ function JourneyPlanner() {
   }
 
   async function findNextTrains(event: FormEvent) {
-    event.preventDefault(); setError(""); setLoading("trains");
+    event.preventDefault();
+    if (status === "guest" && !guestName) { openGuestPrompt(); return; }
+    setError(""); setLoading("trains");
     try {
       const body = await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?from=${encodeURIComponent(sourceCode)}&to=${encodeURIComponent(to)}&date=${encodeURIComponent(date)}`));
       setTrains(body.data);
@@ -114,7 +117,9 @@ function JourneyPlanner() {
   }
 
   async function importPnr(event: FormEvent) {
-    event.preventDefault(); setError(""); setLoading("pnr");
+    event.preventDefault();
+    if (status === "guest" && !guestName) { openGuestPrompt(); return; }
+    setError(""); setLoading("pnr");
     try {
       const body = await readJson<{ data: ImportedJourney }>(await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) }));
       setPlan((current) => addLeg(current, legFromImportedJourney(body.data))); setPnr("");

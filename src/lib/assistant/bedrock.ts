@@ -6,13 +6,27 @@ import { RailRadarProvider } from "@/lib/providers/railradar";
 export type AssistantChatMessage = { role: "user" | "assistant"; content: string };
 
 function environmentValue(value: string | undefined, fallback: string) {
-  const cleaned = value?.trim().replace(/^region\s*=\s*/i, "").replace(/^['\"]|['\"]$/g, "");
+  let cleaned = value?.trim() ?? "";
+  // Accept common console copy/paste forms such as region="ap-south-1",
+  // AWS_REGION=ap-south-1, and values wrapped in quotes.
+  for (let pass = 0; pass < 3; pass += 1) {
+    cleaned = cleaned
+      .replace(/^(?:export\s+)?(?:AWS_REGION|BEDROCK_REGION|region)\s*=\s*/i, "")
+      .trim()
+      .replace(/^['"`]+|['"`]+$/g, "")
+      .trim();
+  }
   return cleaned || fallback;
 }
 
-const region = environmentValue(process.env.BEDROCK_REGION ?? process.env.AWS_REGION, "ap-south-1");
-const modelId = environmentValue(process.env.BEDROCK_MODEL_ID, "amazon.nova-lite-v1:0");
-const client = new BedrockRuntimeClient({ region });
+function getBedrockConfig() {
+  const region = environmentValue(process.env.BEDROCK_REGION || process.env.AWS_REGION, "ap-south-1");
+  const modelId = environmentValue(process.env.BEDROCK_MODEL_ID, "amazon.nova-lite-v1:0");
+  if (!/^[a-z]{2}(?:-[a-z0-9]+)+-\d$/.test(region)) {
+    throw new Error(`Invalid Bedrock region setting. Set BEDROCK_REGION to a plain AWS region code such as ap-south-1 (received: ${JSON.stringify(region)}).`);
+  }
+  return { region, modelId };
+}
 
 const systemPrompt = `You are JourneyPilot's train journey assistant.
 Use the tools whenever the user asks for a route, train, station, date, transfer, delay, or recommendation.
@@ -70,9 +84,8 @@ function textFromMessage(message: any) {
 }
 
 export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
-  if (!process.env.BEDROCK_MODEL_ID && !process.env.AWS_REGION && !process.env.BEDROCK_REGION) {
-    throw new Error("Bedrock is not configured. Set BEDROCK_MODEL_ID and give the server role bedrock:InvokeModel permission.");
-  }
+  const { region, modelId } = getBedrockConfig();
+  const client = new BedrockRuntimeClient({ region });
   const messages: any[] = input.slice(-12).map((message) => ({ role: message.role, content: [{ text: message.content.slice(0, 2000) }] }));
   let latestOptions: PlannedOption[] = [];
 

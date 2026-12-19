@@ -1,5 +1,6 @@
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
-import { RailwayProviderError, type LiveTrainStatus, type LiveTrainStatusProvider, type RailwayProvider } from "@/lib/providers/types";
+import type { LiveStop, LiveTrainStatus } from "@/lib/journey/live";
+import { RailwayProviderError, type LiveStatusProvider, type RailwayProvider } from "@/lib/providers/types";
 
 type RailRadarEnvelope<T> = { success: boolean; data?: T; error?: { code?: string; message?: string }; meta?: { traceId?: string } };
 const BASE_URL = "https://api.railradar.in/v1";
@@ -28,11 +29,45 @@ async function request<T>(path: string): Promise<T> {
 }
 function station(value: { code?: string; name?: string; city?: string | null }): Station { return { code: value.code ?? "", name: value.name ?? "", city: value.city ?? null }; }
 
-export class RailRadarProvider implements RailwayProvider, LiveTrainStatusProvider {
+const text = (value: unknown): string | null => typeof value === "string" && value ? value : null;
+const number = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** RailRadar counts days from 1 at the train's origin. The app counts days after boarding, so boarding is always day 0. */
+export function daysAfterBoarding(fromDay: unknown, toDay: unknown): { from: number | null; to: number | null } {
+  const from = number(fromDay); const to = number(toDay);
+  return { from: from === null ? null : 0, to: from === null || to === null ? null : to - from };
+}
+
+function liveStop(value: Record<string, unknown>): LiveStop {
+  return { code: String(value.stationCode ?? ""), name: String(value.stationName ?? ""), scheduledDeparture: text(value.scheduledDeparture), departureDay: number(value.departureDay), arrivalDelayMinutes: number(value.delayArrival), arrived: value.provenance === "observed" && text(value.actualArrival) !== null };
+}
+
+export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatus {
+  const location = (data.currentLocation ?? {}) as Record<string, unknown>;
+  return {
+    trainNumber: String(data.trainNumber ?? ""),
+    startDate: text(data.startDate),
+    updatedAt: text(data.lastUpdatedAt),
+    status: text(data.status) ?? "unknown",
+    tracked: data.isLive === true && data.trackingMode !== "none",
+    delayMinutes: number(data.delayMinutes),
+    currentStation: text(location.stationName),
+    disrupted: (Array.isArray(data.exceptions) && data.exceptions.length > 0) || /cancel/i.test(String(data.status ?? "")),
+    stops: Array.isArray(data.route) ? (data.route as Array<Record<string, unknown>>).map(liveStop) : [],
+  };
+}
+
+export class RailRadarProvider implements RailwayProvider, LiveStatusProvider {
+  async getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus> {
+    const query = new URLSearchParams({ haltsOnly: "true" });
+    if (startDate) query.set("date", startDate);
+    return toLiveTrainStatus(await request<Record<string, unknown>>(`/trains/${encodeURIComponent(required(trainNumber, "Train number"))}/live?${query}`));
+  }
+
   async findTrains(from: string, to: string, date: string): Promise<TrainSummary[]> {
     const source = encodeURIComponent(required(from, "Source station")); const destination = encodeURIComponent(required(to, "Destination station")); const journeyDate = encodeURIComponent(required(date, "Journey date"));
     const data = await request<{ trains?: Array<Record<string, unknown>> }>(`/trains/between/${source}/${destination}?date=${journeyDate}`);
-    return (data.trains ?? []).map((item) => { const train = (item.train ?? {}) as Record<string, unknown>; const fromStop = (item.from ?? {}) as Record<string, unknown>; const toStop = (item.to ?? {}) as Record<string, unknown>; return { number: String(train.number ?? ""), name: String(train.name ?? ""), type: train.type ? String(train.type) : null, runDays: Array.isArray(train.runDays) ? train.runDays.map(String) : [], from: { code: String(fromStop.code ?? ""), name: String(fromStop.name ?? ""), departure: fromStop.departure ? String(fromStop.departure) : null, day: dayOffset(fromStop.day) }, to: { code: String(toStop.code ?? ""), name: String(toStop.name ?? ""), arrival: toStop.arrival ? String(toStop.arrival) : null, day: dayOffset(toStop.day) }, durationMinutes: typeof item.duration === "number" ? item.duration : null, distanceKm: typeof item.distance === "number" ? item.distance : null }; });
+    return (data.trains ?? []).map((item) => { const train = (item.train ?? {}) as Record<string, unknown>; const fromStop = (item.from ?? {}) as Record<string, unknown>; const toStop = (item.to ?? {}) as Record<string, unknown>; const day = daysAfterBoarding(fromStop.day, toStop.day); return { number: String(train.number ?? ""), name: String(train.name ?? ""), type: train.type ? String(train.type) : null, runDays: Array.isArray(train.runDays) ? train.runDays.map(String) : [], from: { code: String(fromStop.code ?? ""), name: String(fromStop.name ?? ""), departure: fromStop.departure ? String(fromStop.departure) : null, day: day.from }, to: { code: String(toStop.code ?? ""), name: String(toStop.name ?? ""), arrival: toStop.arrival ? String(toStop.arrival) : null, day: day.to }, durationMinutes: typeof item.duration === "number" ? item.duration : null, distanceKm: typeof item.distance === "number" ? item.distance : null }; });
   }
 
   async importPnr(pnr: string): Promise<ImportedJourney> {
@@ -41,18 +76,4 @@ export class RailRadarProvider implements RailwayProvider, LiveTrainStatusProvid
     return { trainNumber: String(train.number ?? ""), trainName: String(train.name ?? ""), journeyDate: String(journey.date ?? ""), source: station((train.source ?? {}) as { code?: string; name?: string }), destination: station((train.destination ?? {}) as { code?: string; name?: string }), boardingPoint: station((train.boardingPoint ?? {}) as { code?: string; name?: string }), reservationUpto: station((train.reservationUpto ?? {}) as { code?: string; name?: string }), bookingStatus: passenger.currentStatus ? String(passenger.currentStatus) : passenger.bookingStatus ? String(passenger.bookingStatus) : null };
   }
 
-  async getLiveTrainStatus(trainNumber: string, journeyDate?: string): Promise<LiveTrainStatus> {
-    const number = encodeURIComponent(required(trainNumber, "Train number"));
-    const date = journeyDate ? `?date=${encodeURIComponent(journeyDate)}` : "";
-    const data = await request<Record<string, unknown>>(`/trains/${number}/live${date}`);
-    const status = String(data.status ?? "unknown");
-    return {
-      trainNumber: String(data.trainNumber ?? trainNumber),
-      journeyDate: typeof data.startDate === "string" ? data.startDate : null,
-      status: ["running", "not-started", "completed", "cancelled"].includes(status) ? status as LiveTrainStatus["status"] : "unknown",
-      delayMinutes: typeof data.delayMinutes === "number" ? Math.max(0, data.delayMinutes) : null,
-      dataUpdatedAt: typeof data.lastUpdatedAt === "string" ? data.lastUpdatedAt : null,
-      isLive: data.isLive === true,
-    };
-  }
 }

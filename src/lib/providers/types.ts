@@ -1,3 +1,4 @@
+import type { LiveTrainStatus } from "@/lib/journey/live";
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 
 export type ProviderErrorCode =
@@ -33,17 +34,9 @@ export interface StationSearchProvider {
   findStations(query: string): Promise<Station[]>;
 }
 
-export type LiveTrainStatus = {
-  trainNumber: string;
-  journeyDate: string | null;
-  status: "running" | "not-started" | "completed" | "cancelled" | "unknown";
-  delayMinutes: number | null;
-  dataUpdatedAt: string | null;
-  isLive: boolean;
-};
-
-export interface LiveTrainStatusProvider {
-  getLiveTrainStatus(trainNumber: string, journeyDate?: string): Promise<LiveTrainStatus>;
+export interface LiveStatusProvider {
+  /** startDate is the day the train leaves its origin; omit it to get the current run. */
+  getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus>;
 }
 
 export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}

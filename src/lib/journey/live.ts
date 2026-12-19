@@ -1,0 +1,81 @@
+import { calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
+import type { ConnectionRisk, JourneyPlan } from "@/lib/journey/types";
+
+/** Provider-independent view of one train run. */
+export type LiveStop = {
+  code: string;
+  name: string;
+  scheduledDeparture: string | null;
+  departureDay: number | null;
+  /** Observed when `arrived` is true, otherwise the provider's estimate. */
+  arrivalDelayMinutes: number | null;
+  arrived: boolean;
+};
+
+export type LiveTrainStatus = {
+  trainNumber: string;
+  startDate: string | null;
+  updatedAt: string | null;
+  status: string;
+  tracked: boolean;
+  delayMinutes: number | null;
+  currentStation: string | null;
+  disrupted: boolean;
+  stops: LiveStop[];
+};
+
+/** What one journey leg needs from live data. "timetable" means no live delay is being applied. */
+export type LegLive = {
+  source: "live" | "timetable" | "disrupted";
+  delayMinutes: number;
+  message: string;
+  updatedAt: string | null;
+};
+
+export const STALE_AFTER_MINUTES = 45;
+
+export function timetable(message: string, updatedAt: string | null = null): LegLive {
+  return { source: "timetable", delayMinutes: 0, message, updatedAt };
+}
+
+const late = (minutes: number) => minutes > 0 ? `${minutes} min late` : "on time";
+
+/** The delay that matters for a connection is the one at the station where the traveller changes trains. */
+export function liveForLeg(status: LiveTrainStatus, destinationCode: string, now: Date): LegLive {
+  const { updatedAt } = status;
+  if (status.disrupted) return { source: "disrupted", delayMinutes: 0, updatedAt, message: `Train ${status.trainNumber} has a cancellation, diversion or reschedule notice. Check the official railway enquiry before relying on this connection.` };
+
+  const stop = status.stops.find((item) => item.code === destinationCode);
+  if (!stop) return timetable("The live report does not include your change station, so timetable times are used.", updatedAt);
+  if (stop.arrived && stop.arrivalDelayMinutes !== null) {
+    const delay = Math.max(0, stop.arrivalDelayMinutes);
+    return { source: "live", delayMinutes: delay, updatedAt, message: `Arrived at ${stop.name} ${late(delay)}.` };
+  }
+
+  const current = status.delayMinutes === null ? null : Math.max(0, status.delayMinutes);
+  if (status.status === "not-started") {
+    if (!current) return timetable("The train has not started yet, so timetable times are used.", updatedAt);
+  } else {
+    if (!status.tracked || current === null) return timetable("This train is not being tracked live right now, so timetable times are used.", updatedAt);
+    const age = updatedAt ? (now.getTime() - Date.parse(updatedAt)) / 60_000 : Number.NaN;
+    if (!(age <= STALE_AFTER_MINUTES)) return timetable(`The last live report is too old to rely on (it said ${late(current)}), so timetable times are used.`, updatedAt);
+  }
+
+  const expected = stop.arrivalDelayMinutes === null ? current : Math.max(0, stop.arrivalDelayMinutes);
+  const where = status.status === "not-started" ? "Departure is running" : `Now${status.currentStation ? ` near ${status.currentStation}` : ""},`;
+  return { source: "live", delayMinutes: expected, updatedAt, message: `${where} ${late(current)}. Expected at ${stop.name} ${late(expected)} (${stop.arrivalDelayMinutes === null ? "assuming the delay stays the same" : "RailRadar estimate"}).` };
+}
+
+/** Delay applied to a leg: a what-if value wins over live data, which wins over the timetable. */
+export function effectiveDelay(legId: string, live: Record<string, LegLive>, simulated: Record<string, number>): number {
+  return simulated[legId] ?? (live[legId]?.source === "live" ? live[legId].delayMinutes : 0);
+}
+
+export function calculateLiveConnectionRisks(plan: JourneyPlan, live: Record<string, LegLive>, simulated: Record<string, number> = {}): ConnectionRisk[] {
+  const delays = Object.fromEntries(plan.legs.map((leg) => [leg.id, effectiveDelay(leg.id, live, simulated)]));
+  return calculateConnectionRisks(plan, defaultRiskThresholds, delays).map((risk) => {
+    // Never call a connection safe while its first train may be cancelled or diverted.
+    if (live[risk.fromLegId]?.source !== "disrupted" || simulated[risk.fromLegId] !== undefined) return risk;
+    return { ...risk, level: "unknown", explanation: live[risk.fromLegId].message };
+  });
+}

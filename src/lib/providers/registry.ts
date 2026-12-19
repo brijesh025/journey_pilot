@@ -1,6 +1,6 @@
 import { RailRadarProvider } from "@/lib/providers/railradar";
 import { LokoPnrProvider } from "@/lib/providers/loko";
-import type { LiveTrainStatusProvider, PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
+import type { LiveStatusProvider, PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
 
 type ProviderName = "railradar" | "loko";
 
@@ -17,6 +17,8 @@ export function getTrainSearchProvider(): TrainSearchProvider {
   }
 }
 
+export function getLiveStatusProvider(): LiveStatusProvider { return new RailRadarProvider(); }
+
 export function getPnrProvider(): PnrProvider {
   switch (providerName(process.env.PNR_PROVIDER, "loko")) {
     case "railradar": return new RailRadarProvider();
@@ -31,9 +33,3 @@ export function getStationSearchProvider(): StationSearchProvider {
   }
 }
 
-export function getLiveTrainStatusProvider(): LiveTrainStatusProvider {
-  switch (providerName(process.env.TRAIN_STATUS_PROVIDER, "railradar")) {
-    case "railradar": return new RailRadarProvider();
-    case "loko": throw new Error("Loko live train status is not configured");
-  }
-}

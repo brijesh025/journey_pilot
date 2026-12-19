@@ -10,6 +10,7 @@ node_modules/
 coverage/
 /build/
 /.next/
+/.amplify/
 /out/
 
 .DS_Store

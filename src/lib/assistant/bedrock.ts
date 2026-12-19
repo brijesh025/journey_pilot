@@ -22,7 +22,12 @@ function environmentValue(value: string | undefined, fallback: string) {
 function getBedrockConfig() {
   const region = environmentValue(process.env.BEDROCK_REGION || process.env.AWS_REGION, "ap-south-1");
   const modelId = environmentValue(process.env.BEDROCK_MODEL_ID, "amazon.nova-lite-v1:0");
-  if (!/^[a-z]{2}(?:-[a-z0-9]+)+-\d$/.test(region)) {
+  const regionParts = region.split("-");
+  const validRegion = regionParts.length >= 3 && regionParts.length <= 5
+    && /^[a-z]{2}$/.test(regionParts[0])
+    && regionParts.slice(1, -1).every((part) => /^[a-z0-9]+$/.test(part))
+    && /^[0-9]+$/.test(regionParts.at(-1) ?? "");
+  if (!validRegion) {
     throw new Error(`Invalid Bedrock region setting. Set BEDROCK_REGION to a plain AWS region code such as ap-south-1 (received: ${JSON.stringify(region)}).`);
   }
   return { region, modelId };

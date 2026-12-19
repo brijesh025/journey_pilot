@@ -314,6 +314,7 @@ function TimelineLeg({ leg, index, total, onEdit, onDelete, showActions = true }
 }
 
 function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[]) => void }) {
+  const [assistantTab, setAssistantTab] = useState<"route" | "chat">("route");
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
   const [travelDate, setTravelDate] = useState(todayLocal());
@@ -321,6 +322,9 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
   const [options, setOptions] = useState<TrainSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [chatInput, setChatInput] = useState("");
+  const [chatMessages, setChatMessages] = useState<Array<{ role: "user" | "assistant"; content: string }>>([]);
+  const [chatLoading, setChatLoading] = useState(false);
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -335,10 +339,31 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
     finally { setLoading(false); }
   }
 
+  async function askAssistant(event: FormEvent) {
+    event.preventDefault();
+    const content = chatInput.trim();
+    if (!content || chatLoading) return;
+    const nextMessages = [...chatMessages, { role: "user" as const, content }];
+    setChatMessages(nextMessages); setChatInput(""); setChatLoading(true);
+    try {
+      const response = await fetch("/api/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: nextMessages }) });
+      const result = await readJson<{ data: { text: string; options: PlannedOption[] } }>(response);
+      if (result.data.options?.length) onOptions(result.data.options);
+      setChatMessages((current) => [...current, { role: "assistant", content: result.data.text }]);
+    } catch (assistantError) {
+      setChatMessages((current) => [...current, { role: "assistant", content: assistantError instanceof Error ? assistantError.message : "The travel assistant is temporarily unavailable." }]);
+    } finally { setChatLoading(false); }
+  }
+
   return <section className="rounded-[2rem] border border-cyan-400/20 bg-gradient-to-br from-[#102438] via-[#0c1828] to-[#0c1828] p-5 shadow-xl sm:p-7">
     <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-300">AI trip assistant</p>
     <h2 className="mt-2 text-2xl font-bold text-white">Tell us where you want to go</h2>
     <p className="mt-2 text-sm leading-6 text-slate-400">We’ll compare practical train routes, journey time, estimated cost, transfer convenience, and connection risk.</p>
+    <div className="mt-6 flex gap-1 rounded-xl bg-slate-950/50 p-1" role="tablist" aria-label="Assistant mode">
+      <button type="button" role="tab" aria-selected={assistantTab === "route"} className={assistantTab === "route" ? "tab-active flex-1" : "tab flex-1"} onClick={() => setAssistantTab("route")}>Plan a route</button>
+      <button type="button" role="tab" aria-selected={assistantTab === "chat"} className={assistantTab === "chat" ? "tab-active flex-1" : "tab flex-1"} onClick={() => setAssistantTab("chat")}>Chat with assistant <span className="ml-1 text-[10px] opacity-75">NEXT</span></button>
+    </div>
+    {assistantTab === "route" ? <div>
     <form onSubmit={(event) => void search(event)}>
     <div className="mt-6 grid gap-4 sm:grid-cols-2">
       <Field label="Starting station" value={origin} onChange={setOrigin} placeholder="Search city or station name" />
@@ -358,6 +383,18 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
     </form>
     {error && <p className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/5 p-3 text-sm text-rose-200" role="alert">{error}</p>}
     <p className="mt-4 text-xs leading-5 text-slate-500">RailRadar returns direct and connecting options with transfer risk. Fare comparison is unavailable in this planner response.</p>
+    </div> : <div className="mt-6 rounded-2xl border border-cyan-400/15 bg-cyan-400/5 p-4 sm:p-5">
+      <p className="text-sm font-bold text-white">Describe your travel needs</p>
+      <p className="mt-2 text-sm leading-6 text-slate-400">Tell the assistant things like “I need to reach Ahmedabad before 8 PM, prefer fewer changes, and want a comfortable connection.”</p>
+      <div className="mt-4 max-h-72 space-y-3 overflow-y-auto rounded-xl border border-slate-700/70 bg-slate-950/35 p-3" aria-live="polite">
+        {chatMessages.length === 0 && <p className="text-sm leading-6 text-slate-500">Try: “Plan a safe journey from Gwalior to Ahmedabad tomorrow. I prefer fewer changes and at least one hour between trains.”</p>}
+        {chatMessages.map((message, index) => <div key={`${message.role}-${index}`} className={`rounded-xl px-3 py-2 text-sm leading-6 ${message.role === "user" ? "ml-5 bg-cyan-400/10 text-cyan-50" : "mr-5 bg-slate-800/70 text-slate-200"}`}><p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">{message.role === "user" ? "You" : "JourneyPilot"}</p>{message.content}</div>)}
+      </div>
+      <form onSubmit={(event) => void askAssistant(event)} className="mt-4">
+        <textarea value={chatInput} onChange={(event) => setChatInput(event.target.value)} className="field min-h-28 w-full resize-y" placeholder="Tell me where you want to travel and what matters to you…" disabled={chatLoading} />
+        <div className="mt-3 flex flex-wrap items-center gap-3"><button type="submit" className="button w-full sm:w-auto" disabled={!chatInput.trim() || chatLoading}>{chatLoading ? "Checking routes…" : "Ask travel assistant"}</button><span className="text-xs text-slate-500">Uses verified station, timetable, and transfer data.</span></div>
+      </form>
+    </div>}
   </section>;
 }
 

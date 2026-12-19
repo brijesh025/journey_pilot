@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 import { calculateLiveConnectionRisks, liveForLeg, type LegLive } from "@/lib/journey/live";
-import { calculateCandidateRisk } from "@/lib/journey/risk";
+import { catchableAlternatives, getAlternativeSearch } from "@/lib/journey/alternatives";
+import { arrivalDate, calculateCandidateRisk } from "@/lib/journey/risk";
 import type { JourneyPlan, JourneyPlanLeg } from "@/lib/journey/types";
 import { clearLiveCache, getLegLive } from "@/lib/live/service";
 import { daysAfterBoarding, RailRadarProvider, toLiveTrainStatus } from "@/lib/providers/railradar";
@@ -143,6 +144,24 @@ test("candidate trains are scored with the delay too", () => {
   const candidate = { number: "1", name: "", type: null, runDays: [], from: { code: "MTJ", name: "", departure: "02:23", day: 0 }, to: { code: "NDLS", name: "", arrival: "05:00", day: 0 }, durationMinutes: null, distanceKm: null };
   assert.equal(calculateCandidateRisk(plan("02:23").legs[0], candidate, undefined, "2026-12-20")?.level, "safe");
   assert.equal(calculateCandidateRisk(plan("02:23").legs[0], candidate, undefined, "2026-12-20", 60)?.level, "at-risk");
+});
+
+test("a next leg on the wrong day is explained and fallbacks use the arrival day", () => {
+  const wrongDay = plan("02:23"); wrongDay.legs[1].journeyDate = "2026-12-19";
+  const [risk] = calculateLiveConnectionRisks(wrongDay, {});
+  assert.match(risk.explanation, /Check the date/);
+  assert.equal(getAlternativeSearch(wrongDay, risk)?.date, "2026-12-20");
+  assert.equal(arrivalDate(wrongDay.legs[0]), "2026-12-20");
+  assert.equal(arrivalDate(wrongDay.legs[0], 23 * 60), "2026-12-21");
+});
+
+test("fallback trains change with the delay and leave out missed ones", () => {
+  const train = (number: string, departure: string) => ({ number, name: "", type: null, runDays: [], from: { code: "MTJ", name: "", departure, day: 0 }, to: { code: "NDLS", name: "", arrival: "09:00", day: 0 }, durationMinutes: null, distanceKm: null });
+  const trains = [train("early", "01:00"), train("mid", "03:00"), train("late", "06:00")];
+  const numbers = (delay: number) => catchableAlternatives(trains, plan("02:23").legs[0], "2026-12-20", delay).map((item) => item.train.number);
+  assert.deepEqual(numbers(0), ["mid", "late"]);
+  assert.deepEqual(numbers(120), ["late"]);
+  assert.deepEqual(numbers(300), []);
 });
 
 test("train search days are counted from boarding", async () => {

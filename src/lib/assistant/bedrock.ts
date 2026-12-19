@@ -5,8 +5,13 @@ import { RailRadarProvider } from "@/lib/providers/railradar";
 
 export type AssistantChatMessage = { role: "user" | "assistant"; content: string };
 
-const region = process.env.BEDROCK_REGION ?? process.env.AWS_REGION ?? "ap-south-1";
-const modelId = process.env.BEDROCK_MODEL_ID ?? "amazon.nova-lite-v1:0";
+function environmentValue(value: string | undefined, fallback: string) {
+  const cleaned = value?.trim().replace(/^region\s*=\s*/i, "").replace(/^['\"]|['\"]$/g, "");
+  return cleaned || fallback;
+}
+
+const region = environmentValue(process.env.BEDROCK_REGION ?? process.env.AWS_REGION, "ap-south-1");
+const modelId = environmentValue(process.env.BEDROCK_MODEL_ID, "amazon.nova-lite-v1:0");
 const client = new BedrockRuntimeClient({ region });
 
 const systemPrompt = `You are JourneyPilot's train journey assistant.

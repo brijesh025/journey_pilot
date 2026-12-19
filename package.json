@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --experimental-transform-types --import ./tests/register.mjs --test tests/*.test.mts"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",

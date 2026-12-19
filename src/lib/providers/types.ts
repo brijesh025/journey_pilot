@@ -1,3 +1,4 @@
+import type { LiveTrainStatus } from "@/lib/journey/live";
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 
 export type ProviderErrorCode =
@@ -31,6 +32,11 @@ export interface PnrProvider {
 
 export interface StationSearchProvider {
   findStations(query: string): Promise<Station[]>;
+}
+
+export interface LiveStatusProvider {
+  /** startDate is the day the train leaves its origin; omit it to get the current run. */
+  getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus>;
 }
 
 export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}

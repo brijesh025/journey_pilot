@@ -36,7 +36,7 @@ export function calculateConnectionRisks(plan: JourneyPlan, thresholds = default
   return plan.legs.slice(0, -1).map((leg, index) => connection(leg, plan.legs[index + 1], thresholds, Math.max(0, delays[leg.id] ?? 0)));
 }
 
-export function calculateCandidateRisk(previousLeg: JourneyPlanLeg | null, candidate: TrainSummary, thresholds = defaultRiskThresholds, candidateDate = previousLeg?.journeyDate ?? ""): ConnectionRisk | null {
+export function calculateCandidateRisk(previousLeg: JourneyPlanLeg | null, candidate: TrainSummary, thresholds = defaultRiskThresholds, candidateDate = previousLeg?.journeyDate ?? "", delayMinutes = 0): ConnectionRisk | null {
   if (!previousLeg) return null;
   const candidateLeg: JourneyPlanLeg = {
     id: `candidate-${candidate.number}`,
@@ -55,5 +55,5 @@ export function calculateCandidateRisk(previousLeg: JourneyPlanLeg | null, candi
     runDays: candidate.runDays,
     bookingStatus: null,
   };
-  return connection(previousLeg, candidateLeg, thresholds, 0);
+  return connection(previousLeg, candidateLeg, thresholds, Math.max(0, delayMinutes));
 }

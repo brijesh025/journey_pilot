@@ -1,6 +1,6 @@
 import { RailRadarProvider } from "@/lib/providers/railradar";
 import { LokoPnrProvider } from "@/lib/providers/loko";
-import type { PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
+import type { LiveStatusProvider, PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
 
 type ProviderName = "railradar" | "loko";
 
@@ -16,6 +16,8 @@ export function getTrainSearchProvider(): TrainSearchProvider {
     case "loko": throw new Error("Loko is configured for PNR lookups only");
   }
 }
+
+export function getLiveStatusProvider(): LiveStatusProvider { return new RailRadarProvider(); }
 
 export function getPnrProvider(): PnrProvider {
   switch (providerName(process.env.PNR_PROVIDER, "loko")) {

@@ -6,6 +6,7 @@ import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Stat
 import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
+import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
 import AuthGate, { useAuth } from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
@@ -114,15 +115,7 @@ function JourneyPlanner() {
   const sourceCode = formBoarding?.code ?? from;
   const reviewRisks = useMemo(() => calculateConnectionRisks(plan, defaultRiskThresholds), [plan]);
   const referenceLeg = editingIndex === null ? plan.legs.at(-1) ?? null : plan.legs[editingIndex - 1] ?? null;
-  const optionRisks = useMemo(() => trains.map((train) => ({ train, risk: calculateCandidateRisk(referenceLeg, train, defaultRiskThresholds, date) })), [trains, referenceLeg, date]);
-  const suggestedTrainNumber = useMemo(() => {
-    const rank = { safe: 0, watch: 1, "at-risk": 2, unknown: 3 } as const;
-    return optionRisks.filter((item) => item.risk).sort((left, right) => {
-      const levelDifference = rank[left.risk!.level] - rank[right.risk!.level];
-      if (levelDifference !== 0) return levelDifference;
-      return (right.risk!.remainingBufferMinutes ?? -1) - (left.risk!.remainingBufferMinutes ?? -1);
-    })[0]?.train.number ?? null;
-  }, [optionRisks]);
+  const recommendations = useMemo(() => trainRecommendationStrategy.rank(trains.map((train) => ({ train, risk: calculateCandidateRisk(referenceLeg, train, defaultRiskThresholds, date) }))), [trains, referenceLeg, date]);
 
   const loadAlternatives = useCallback(async (risk: ConnectionRisk, force = false) => {
     const key = connectionKey(risk);
@@ -236,8 +229,8 @@ function JourneyPlanner() {
       {status === "authenticated" && <section className="rounded-2xl border border-cyan-400/15 bg-[#0c1828] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-white">Your saved journeys</h2><p className="mt-1 text-xs text-slate-400" aria-live="polite">{tripLoading ? "Loading…" : tripMessage}</p></div><span className="text-xs text-slate-500">{savedTrips.length} saved</span></div>{savedTrips.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{savedTrips.map((trip) => <div key={trip.plan.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${trip.plan.id === plan.id ? "border-cyan-400/40 bg-cyan-400/10" : "border-slate-700 bg-slate-950/30"}`}><button className="text-left text-xs text-slate-200" onClick={() => { setPlan(trip.plan); setMode(trip.plan.mode); }}><span className="block font-semibold">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} → {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span><span className="text-slate-500">{trip.plan.legs.length} legs</span></button><button className="text-xs text-rose-300" aria-label="Delete saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>×</button></div>)}</div>}</section>}
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
-        <JourneyTimeline plan={plan} risks={reviewRisks} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />
-        {mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={formBoarding} editingIndex={editingIndex} rebuildingRoute={isRebuildingRoute} trains={optionRisks} suggestedTrainNumber={suggestedTrainNumber} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}
+        <div className="order-2 lg:order-1"><JourneyTimeline plan={plan} risks={reviewRisks} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} /></div>
+        <div className="order-1 lg:order-2">{mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={formBoarding} editingIndex={editingIndex} rebuildingRoute={isRebuildingRoute} trains={recommendations.ordered} suggestedTrainNumbers={recommendations.suggestedTrainNumbers} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}</div>
       </div>
     </div>
   </main>;
@@ -263,7 +256,7 @@ function AlternativeList({ state, onRetry }: { state: AlternativeState; onRetry:
   return <div className="mt-4 space-y-2 border-t border-slate-700/70 pt-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">Fallback options</p>{state.options.map(({ train, risk }) => <div key={`${train.number}-${train.from.departure}`} className="rounded-xl border border-slate-700 bg-slate-950/55 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p><p className="mt-1 text-xs text-slate-400">{train.from.departure ?? "—"} → {train.to.arrival ?? "—"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p></div>{risk && <span className={`risk-pill risk-${risk.level}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min buffer</span>}</div><p className="mt-2 text-[11px] text-slate-500">Suggestion only. Confirm ticket rules before boarding.</p></div>)}{state.error && <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400"><span>{state.error}</span><button className="font-semibold text-cyan-300 underline" onClick={onRetry}>Try again</button></div>}</div>;
 }
 
-function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; derivedBoarding: Station | null; editingIndex: number | null; rebuildingRoute: boolean; trains: Array<{ train: TrainSummary; risk: ConnectionRisk | null }>; suggestedTrainNumber: string | null; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void; onStartOver: () => void }) {
+function ManualPlanner(props: { date: string; setDate: (value: string) => void; from: string; setFrom: (value: string) => void; to: string; setTo: (value: string) => void; sourceCode: string; derivedBoarding: Station | null; editingIndex: number | null; rebuildingRoute: boolean; trains: Array<{ train: TrainSummary; risk: ConnectionRisk | null }>; suggestedTrainNumbers: string[]; loading: string; onFind: (event: FormEvent) => void; onSelect: (train: TrainSummary) => void; onStartOver: () => void }) {
   return <section className="rounded-[2rem] border border-slate-800 bg-gradient-to-b from-[#102034] to-[#0c1828] p-5 shadow-xl sm:p-6">
     <div className="flex items-start justify-between gap-3">
       <SectionHeading eyebrow={props.editingIndex === null ? "Add a leg" : "Edit a leg"} title={props.derivedBoarding ? `Continue from ${props.derivedBoarding.name}` : "Start your route"} description={props.derivedBoarding ? "Your next boarding station is locked to the previous train's destination." : "Choose your first boarding station, destination, and date."} />
@@ -275,7 +268,7 @@ function ManualPlanner(props: { date: string; setDate: (value: string) => void; 
       <div className="grid gap-3 sm:grid-cols-[1fr_auto]"><DatePicker value={props.date} onChange={props.setDate} /><button className="button self-end px-6" disabled={props.loading === "trains"}>{props.loading === "trains" ? "Searching…" : props.editingIndex === null ? "Find trains" : "Find replacement"}</button></div>
     </form>
     <p className="mt-4 rounded-xl border border-cyan-400/15 bg-cyan-400/5 px-3 py-2 text-xs leading-5 text-slate-400">Choose a station from the suggestions so we search using the correct railway station code.</p>
-    {props.trains.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-white">Available trains</p><p className="text-xs text-slate-500">Select one to add it to the route.</p></div><span className="badge">{props.trains.length} found</span></div><div className="space-y-2">{props.trains.map(({ train, risk }) => <TrainOption key={`${train.number}-${train.from.departure}`} train={train} risk={risk} suggested={props.suggestedTrainNumber === train.number} onSelect={() => props.onSelect(train)} />)}</div></div>}
+    {props.trains.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><div className="mb-3 flex items-center justify-between gap-3"><div><p className="text-sm font-bold text-white">Available trains</p><p className="text-xs text-slate-500">{props.suggestedTrainNumbers.length ? "Suggested connections are listed first." : "No connection has a positive transfer buffer; review times before selecting."}</p></div><span className="badge">{props.trains.length} found</span></div><div className="space-y-2">{props.trains.map(({ train, risk }) => { const suggestionRank = props.suggestedTrainNumbers.indexOf(train.number); return <TrainOption key={`${train.number}-${train.from.departure}`} train={train} risk={risk} suggestionRank={suggestionRank < 0 ? null : suggestionRank + 1} onSelect={() => props.onSelect(train)} />; })}</div></div>}
   </section>;
 }
 
@@ -288,8 +281,9 @@ function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loadi
   </section>;
 }
 
-function TrainOption({ train, risk, suggested, onSelect }: { train: TrainSummary; risk: ConnectionRisk | null; suggested: boolean; onSelect: () => void }) {
-  return <button onClick={onSelect} className={`w-full rounded-2xl border p-4 text-left transition ${suggested ? "border-cyan-300 bg-cyan-300/10 shadow-lg shadow-cyan-950/30" : "border-slate-700 bg-slate-950/35 hover:border-slate-500"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p>{suggested && <span className="badge bg-cyan-300 text-slate-950">Suggested</span>}</div><p className="mt-2 text-sm text-slate-300">{train.from.departure ?? "—"} <span className="px-1 text-cyan-400">→</span> {train.to.arrival ?? "—"}</p><p className="mt-1 text-xs text-slate-500">{train.type || "Train service"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p>{risk && <p className={`mt-3 text-xs font-bold uppercase tracking-wide ${riskColor(risk.level)}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min usable buffer</p>}</div><span className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300">Select</span></div></button>;
+function TrainOption({ train, risk, suggestionRank, onSelect }: { train: TrainSummary; risk: ConnectionRisk | null; suggestionRank: number | null; onSelect: () => void }) {
+  const suggested = suggestionRank !== null;
+  return <button onClick={onSelect} className={`w-full rounded-2xl border p-4 text-left transition ${suggested ? "border-cyan-200/90 bg-gradient-to-r from-cyan-300/15 via-sky-300/10 to-cyan-200/5 shadow-[0_0_24px_rgba(34,211,238,0.12)] ring-1 ring-cyan-200/20 hover:shadow-[0_0_30px_rgba(34,211,238,0.2)]" : "border-slate-700 bg-slate-950/35 hover:border-slate-500"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-300">· {train.name}</span></p>{suggested && <span className="badge border border-cyan-100/30 bg-cyan-100 text-slate-950 shadow-[0_0_14px_rgba(103,232,249,0.25)]">Suggested #{suggestionRank}</span>}</div><p className="mt-2 text-sm text-slate-200">{train.from.departure ?? "—"} <span className="px-1 text-cyan-300">→</span> {train.to.arrival ?? "—"}</p><p className="mt-1 text-xs text-slate-400">{train.type || "Train service"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p>{risk && <p className={`mt-3 text-xs font-bold uppercase tracking-wide ${riskColor(risk.level)}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min usable buffer</p>}</div><span className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-100">Select</span></div></button>;
 }
 
 function EmptyJourney() { return <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/20 px-6 text-center"><div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-300/10 text-2xl text-cyan-300">↕</div><h3 className="mt-5 text-lg font-bold text-white">Your route is waiting</h3><p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">Search for your first train or import a booked leg. Each connection will appear here as a simple vertical journey.</p></div>; }
@@ -311,25 +305,34 @@ function parseDate(value: string) { const [year, month, day] = value.split("-").
 function Field({ label, value, onChange, placeholder, disabled = false }: { label: string; value: string; onChange: (value: string) => void; placeholder: string; disabled?: boolean }) {
   const [matches, setMatches] = useState<Station[]>([]);
   const [open, setOpen] = useState(false);
+  const [stationSearchState, setStationSearchState] = useState<"idle" | "loading" | "error">("idle");
+  const [stationSearchError, setStationSearchError] = useState("");
+  const [retrySearch, setRetrySearch] = useState(0);
   const queryActive = useRef(false);
 
   useEffect(() => {
-    if (disabled || value.trim().length < 2) return;
+    const query = value.trim();
+    if (disabled || query.length < 2 || !queryActive.current) { setStationSearchState("idle"); setStationSearchError(""); return; }
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
+      setStationSearchState("loading"); setStationSearchError("");
       try {
-        const response = await fetch(`/api/stations?q=${encodeURIComponent(value.trim())}`, { signal: controller.signal });
-        if (!response.ok) return;
-        const body = await response.json() as { data?: Station[] };
+        const response = await fetch(`/api/stations?q=${encodeURIComponent(query)}`, { signal: controller.signal, cache: "no-store" });
+        const body = await response.json() as { data?: Station[]; error?: { message?: string } };
+        if (!response.ok) throw new Error(body.error?.message ?? `Station search failed (${response.status}).`);
         setMatches((body.data ?? []).slice(0, 5));
+        setStationSearchState("idle");
         if (queryActive.current) setOpen(true);
-      } catch { /* Ignore aborted or unavailable suggestions; train search still handles the final request. */ }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setMatches([]); setStationSearchState("error"); setStationSearchError(error instanceof Error ? error.message : "Station search is temporarily unavailable.");
+      }
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [disabled, value]);
+  }, [disabled, retrySearch, value]);
 
   const visibleMatches = disabled || value.trim().length < 2 ? [] : matches;
-  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => { if (queryActive.current) setOpen(visibleMatches.length > 0); }} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { queryActive.current = true; onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && visibleMatches.length > 0 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-40 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl"><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { queryActive.current = false; onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name || station.code}</strong><small>{station.city ? `${station.city} · Railway station` : "Railway station"}</small></span><span aria-hidden="true" className="text-slate-500">›</span></button>)}</div>}</div>;
+  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => { if (queryActive.current) setOpen(visibleMatches.length > 0 || stationSearchState !== "idle"); }} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { queryActive.current = true; onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && queryActive.current && value.trim().length >= 2 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-40 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl">{stationSearchState === "loading" && <p className="px-3 py-4 text-sm text-slate-400">Searching stations…</p>}{stationSearchState === "error" && <div className="flex items-center justify-between gap-3 px-3 py-3 text-xs text-rose-200"><span>{stationSearchError}</span><button type="button" className="shrink-0 font-bold text-cyan-300" onMouseDown={(event) => event.preventDefault()} onClick={() => setRetrySearch((count) => count + 1)}>Retry</button></div>}{stationSearchState === "idle" && visibleMatches.length === 0 && <p className="px-3 py-4 text-sm text-slate-400">No matching stations found.</p>}{stationSearchState === "idle" && visibleMatches.length > 0 && <><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { queryActive.current = false; onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name || station.code}</strong><small>{station.city ? `${station.city} · Railway station` : "Railway station"}</small></span><span aria-hidden="true" className="text-slate-500">›</span></button>)}</>}</div>}</div>;
 }
 function formatLegDate(journeyDate: string, day: number | null) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(journeyDate) || day === null) return "Date unavailable";

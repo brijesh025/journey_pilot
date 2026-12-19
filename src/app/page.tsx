@@ -7,6 +7,7 @@ import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTra
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
 import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
+import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
 import AuthGate, { useAuth } from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
@@ -317,17 +318,14 @@ function Field({ label, value, onChange, placeholder, disabled = false }: { labe
     const timer = window.setTimeout(async () => {
       setStationSearchState("loading"); setStationSearchError("");
       try {
-        const response = await fetch(`/api/stations?q=${encodeURIComponent(query)}`, { signal: controller.signal, cache: "no-store" });
-        const body = await response.json() as { data?: Station[]; error?: { message?: string } };
-        if (!response.ok) throw new Error(body.error?.message ?? `Station search failed (${response.status}).`);
-        setMatches((body.data ?? []).slice(0, 5));
+        setMatches(await lokoStationSearch.findStations(query, controller.signal));
         setStationSearchState("idle");
         if (queryActive.current) setOpen(true);
       } catch (error) {
         if (controller.signal.aborted) return;
         setMatches([]); setStationSearchState("error"); setStationSearchError(error instanceof Error ? error.message : "Station search is temporarily unavailable.");
       }
-    }, 250);
+    }, 400);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [disabled, retrySearch, value]);
 

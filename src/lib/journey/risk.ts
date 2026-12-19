@@ -1,7 +1,7 @@
 import type { ConnectionRisk, JourneyPlan, JourneyPlanLeg, RiskThresholds, TrainSummary } from "@/lib/journey/types";
 
 export const defaultRiskThresholds: RiskThresholds = {
-  minimumSafeBufferMinutes: 15,
+  minimumSafeBufferMinutes: 30,
   maximumWatchBufferMinutes: 0,
   defaultTransferMinutes: 12,
 };

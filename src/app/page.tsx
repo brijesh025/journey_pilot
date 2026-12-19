@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { fetchAuthSession } from "aws-amplify/auth";
 import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Station, TrainSummary } from "@/lib/journey/types";
-import { catchableAlternatives, connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
+import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateLiveConnectionRisks, effectiveDelay, timetable, type LegLive } from "@/lib/journey/live";
 import { arrivalDate, calculateCandidateRisk, defaultRiskThresholds } from "@/lib/journey/risk";
@@ -12,6 +12,7 @@ import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
 import { defaultTripMonitoringPreferences, type TripMonitoringPreferences } from "@/lib/notifications/types";
 import { normalizeRoutePlans, type PlannedOption } from "@/lib/journey/planner";
 import AuthGate, { useAuth } from "@/components/AuthGate";
+import { ConnectionBlock } from "@/components/ConnectionCard";
 
 type ApiError = { error?: { message?: string } };
 type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[]; date?: string };
@@ -133,7 +134,8 @@ function JourneyPlanner() {
   const formBoarding = editingIndex === null ? derivedBoarding : editingBoarding;
   const sourceCode = formBoarding?.code ?? from;
   const reviewRisks = useMemo(() => calculateLiveConnectionRisks(plan, live), [plan, live]);
-  const shownRisks = useMemo(() => calculateLiveConnectionRisks(plan, live, simulated), [plan, live, simulated]);
+  // The card always shows the real risk. What-if delays are worked out inside the card's simulator.
+  const shownRisks = reviewRisks;
   const referenceLeg = editingIndex === null ? plan.legs.at(-1) ?? null : plan.legs[editingIndex - 1] ?? null;
   const referenceDelay = referenceLeg ? effectiveDelay(referenceLeg.id, live, {}) : 0;
   const recommendations = useMemo(() => trainRecommendationStrategy.rank(trains.map((train) => ({ train, risk: calculateCandidateRisk(referenceLeg, train, defaultRiskThresholds, date, referenceDelay) }))), [trains, referenceLeg, date, referenceDelay]);
@@ -311,36 +313,6 @@ function TimelineLeg({ leg, index, total, onEdit, onDelete, showActions = true }
   return <div className="relative flex gap-4 sm:gap-5"><div className="flex w-8 shrink-0 flex-col items-center"><span className="timeline-dot bg-cyan-300 text-slate-950">{index + 1}</span><span className="w-px flex-1 bg-gradient-to-b from-cyan-300/50 to-slate-700" /></div><div className="min-w-0 flex-1 pb-5"><div className="mb-2 flex items-center gap-2"><span className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">{index === 0 ? "Start here" : `Leg ${index + 1}`}</span><span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">{leg.mode === "pnr" ? "Booked" : "Planned"}</span></div><div className="rounded-2xl border border-slate-700/80 bg-slate-950/45 p-4 transition hover:border-cyan-400/40 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><p className="truncate text-lg font-bold text-white">{leg.trainNumber} <span className="font-medium text-slate-400">· {leg.trainName}</span></p><p className="mt-1 text-sm text-slate-400">{leg.source.name || leg.source.code} <span className="px-1 text-cyan-400">→</span> {leg.destination.name || leg.destination.code}</p></div>{showActions && <div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit station</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div>}</div><div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3"><TimeDetail label="Departs" value={leg.departure} date={formatLegDate(leg.journeyDate, leg.departureDay)} code={leg.source.code} /><TimeDetail label="Arrives" value={leg.arrival} date={formatLegDate(leg.journeyDate, leg.arrivalDay)} code={leg.destination.code} /><TimeDetail label="Travel time" value={leg.durationMinutes ? formatDuration(leg.durationMinutes) : "Unavailable"} date="" code={leg.journeyDate} /></div>{leg.bookingStatus && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-semibold text-emerald-300">Booking status: {leg.bookingStatus}</div>}</div>{index === total - 1 && <div className="mt-3 flex items-center gap-2 text-sm text-slate-400"><span className="h-2 w-2 rounded-full bg-emerald-300" />Final destination: <strong className="text-slate-200">{leg.destination.name || leg.destination.code}</strong></div>}</div></div>;
 }
 
-function DelayPanel({ trainNumber, live, loading, simulatedDelay, onRefresh, onSimulate }: { trainNumber: string; live?: LegLive; loading: boolean; simulatedDelay?: number; onRefresh: () => void; onSimulate: (minutes: number | null) => void }) {
-  const simulating = simulatedDelay !== undefined;
-  const label = simulating ? "Simulation" : loading ? "Checking live status" : live?.source === "live" ? "Live" : live?.source === "disrupted" ? "Service notice" : "Timetable only";
-  const tone = simulating ? "border-violet-400/40 bg-violet-400/10 text-violet-200" : live?.source === "live" ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300" : live?.source === "disrupted" ? "border-rose-400/30 bg-rose-400/10 text-rose-300" : "border-slate-600 bg-slate-800/60 text-slate-300";
-  const message = simulating ? `Showing what happens if ${trainNumber} arrives ${simulatedDelay} min late. This is not real data.` : loading ? `Checking where ${trainNumber} is…` : live?.message ?? "Timetable times are used.";
-  const updated = live?.updatedAt && !simulating ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(live.updatedAt)) : null;
-  const sliderValue = simulatedDelay ?? (live?.source === "live" ? Math.min(240, live.delayMinutes) : 0);
-  return <div className="mt-3 rounded-xl border border-slate-700/70 bg-slate-950/35 p-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><span className={`rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${tone}`}>{label}</span>{!simulating && <button type="button" className="text-xs font-semibold text-cyan-300 underline disabled:opacity-50" onClick={onRefresh} disabled={loading}>Refresh live status</button>}</div>
-    <p className="mt-2 text-sm leading-6 text-slate-300" aria-live="polite">{message}</p>
-    {updated && <p className="mt-1 text-xs text-slate-500">Report time: {updated} IST</p>}
-    <div className="mt-3 border-t border-slate-800 pt-3"><label className="block text-xs font-semibold text-slate-400">What if {trainNumber} is late? <strong className="text-slate-200">{sliderValue} min</strong><input type="range" min={0} max={240} step={5} value={sliderValue} onChange={(event) => onSimulate(Number(event.target.value))} className="mt-2 w-full accent-violet-400" /></label>{simulating && <button type="button" className="button-secondary mt-2" onClick={() => onSimulate(null)}>Stop simulation</button>}</div>
-  </div>;
-}
-
-function ConnectionBlock({ fromLeg, toLeg, risk, live, liveLoading, simulatedDelay, onRefreshLive, onSimulate, alternativeState, onShowAlternatives, onRetryAlternatives }: { fromLeg: JourneyPlanLeg; toLeg: JourneyPlanLeg; risk?: ConnectionRisk; live?: LegLive; liveLoading: boolean; simulatedDelay?: number; onRefreshLive: () => void; onSimulate: (minutes: number | null) => void; alternativeState?: AlternativeState; onShowAlternatives: () => void; onRetryAlternatives: () => void }) {
-  if (!risk) return null;
-  // Fallback trains are scored with the same delay as the connection above them.
-  const alternativesDate = alternativeState?.date ?? toLeg.journeyDate;
-  const catchable = alternativeState ? catchableAlternatives(alternativeState.options.map(({ train }) => train), fromLeg, alternativesDate, risk.delayMinutes) : [];
-  const alternatives = alternativeState && { ...alternativeState, options: catchable, error: alternativeState.options.length && !catchable.length ? `No train on ${formatLegDate(alternativesDate, 0)} can be caught with this delay.` : alternativeState.error };
-  const colors = risk.level === "safe" ? "border-emerald-400/25 bg-emerald-400/5" : risk.level === "watch" ? "border-amber-400/30 bg-amber-400/5" : risk.level === "at-risk" ? "border-rose-400/35 bg-rose-400/5" : "border-slate-700 bg-slate-950/35";
-  const riskText = risk.level === "safe" ? "Connection looks comfortable" : risk.level === "watch" ? "Connection needs attention" : risk.level === "at-risk" ? "Connection is at risk" : "Connection data is incomplete";
-  return <div className="relative ml-8 border-l border-dashed border-slate-700 py-4 pl-6 sm:ml-10 sm:pl-8"><div className={`rounded-2xl border p-4 ${colors}`}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Transfer at</p><p className="mt-1 font-bold text-white">{risk.interchange.name || risk.interchange.code} <span className="font-normal text-slate-500">({risk.interchange.code})</span></p></div><span className={`risk-pill risk-${risk.level}`}>{riskText}</span></div><div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-xl border border-slate-700/70 bg-slate-950/35 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Arrive on</p><p className="mt-1 text-sm font-bold text-white">{fromLeg.trainNumber} · {fromLeg.trainName}</p><p className="mt-1 text-sm text-slate-300">{formatDateTime(fromLeg.journeyDate, fromLeg.arrivalDay, fromLeg.arrival)}</p></div><div className="rounded-xl border border-slate-700/70 bg-slate-950/35 p-3"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Depart on</p><p className="mt-1 text-sm font-bold text-white">{toLeg.trainNumber} · {toLeg.trainName}</p><p className="mt-1 text-sm text-slate-300">{formatDateTime(toLeg.journeyDate, toLeg.departureDay, toLeg.departure)}</p></div></div><p className="mt-3 text-sm leading-6 text-slate-300">{risk.explanation}</p><DelayPanel trainNumber={fromLeg.trainNumber} live={live} loading={liveLoading} simulatedDelay={simulatedDelay} onRefresh={onRefreshLive} onSimulate={onSimulate} /><div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500"><span>Scheduled gap: <strong className="text-slate-300">{risk.scheduledBufferMinutes ?? "—"} min</strong></span><span>{simulatedDelay !== undefined ? "Simulated delay" : "Delay applied"}: <strong className="text-slate-300">{risk.delayMinutes} min</strong></span><span>Transfer allowance: <strong className="text-slate-300">{risk.transferMinutes} min</strong></span><span>Usable buffer: <strong className="text-slate-300">{risk.remainingBufferMinutes ?? "—"} min</strong></span></div><div className="mt-4"><button className="button-secondary" onClick={onShowAlternatives} disabled={alternativeState?.loading}>{alternativeState?.loading ? "Finding fallback trains…" : alternativeState?.loaded ? "Refresh alternatives" : "Show alternative trains"}</button>{alternatives?.loaded && <AlternativeList state={alternatives} onRetry={onRetryAlternatives} />}</div></div></div>;
-}
-
-function AlternativeList({ state, onRetry }: { state: AlternativeState; onRetry: () => void }) {
-  return <div className="mt-4 space-y-2 border-t border-slate-700/70 pt-4"><p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">Fallback options{state.date && ` · ${formatLegDate(state.date, 0)}`}</p>{state.options.map(({ train, risk }) => <div key={`${train.number}-${train.from.departure}`} className="rounded-xl border border-slate-700 bg-slate-950/55 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-400">· {train.name}</span></p><p className="mt-1 text-xs text-slate-400">{train.from.departure ?? "—"} → {train.to.arrival ?? "—"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p></div>{risk && <span className={`risk-pill risk-${risk.level}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min buffer</span>}</div><p className="mt-2 text-[11px] text-slate-500">Suggestion only. Confirm ticket rules before boarding.</p></div>)}{state.error && <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400"><span>{state.error}</span><button className="font-semibold text-cyan-300 underline" onClick={onRetry}>Try again</button></div>}</div>;
-}
-
 function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[]) => void }) {
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
@@ -488,10 +460,6 @@ function formatLegDate(journeyDate: string, day: number | null) {
   const date = new Date(`${journeyDate}T00:00:00Z`);
   date.setUTCDate(date.getUTCDate() + day);
   return new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(date);
-}
-
-function formatDateTime(journeyDate: string, day: number | null, time: string | null) {
-  return time ? `${formatLegDate(journeyDate, day)} · ${time}` : "Time unavailable";
 }
 
 function TimeDetail({ label, value, date, code }: { label: string; value: string | null; date: string; code: string }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p>{date && <p className="mt-0.5 text-xs text-slate-400">{date}</p>}<p className="mt-0.5 text-xs text-slate-500">{code}</p></div>; }

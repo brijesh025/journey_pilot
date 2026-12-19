@@ -1,5 +1,4 @@
-import { calculateCandidateRisk, arrivalDate, defaultRiskThresholds } from "@/lib/journey/risk";
-import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
+import { absoluteTime, calculateCandidateRisk, arrivalDate, defaultRiskThresholds } from "@/lib/journey/risk";
 import type { ConnectionRisk, JourneyPlan, JourneyPlanLeg, TrainSummary } from "@/lib/journey/types";
 
 export type AlternativeSearch = {
@@ -31,10 +30,13 @@ export function getAlternativeSearch(plan: JourneyPlan, risk: ConnectionRisk): A
   };
 }
 
-/** Trains that can still be caught with this delay, best option first. */
+/** Trains that are not risky with this delay, earliest to reach the destination first. */
 export function catchableAlternatives(trains: TrainSummary[], previousLeg: JourneyPlanLeg, date: string, delayMinutes: number): AlternativeTrain[] {
-  const scored = trains.map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, defaultRiskThresholds, date, delayMinutes) }));
-  return trainRecommendationStrategy.rank(scored).ordered.filter(({ risk }) => risk?.level !== "at-risk");
+  const reaches = ({ train }: AlternativeTrain) => absoluteTime(train.to.arrival, date, train.to.day) ?? Number.POSITIVE_INFINITY;
+  return trains
+    .map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, defaultRiskThresholds, date, delayMinutes) }))
+    .filter(({ risk }) => risk?.level === "safe")
+    .sort((a, b) => { const x = reaches(a), y = reaches(b); return x === y ? 0 : x < y ? -1 : 1; });
 }
 
 export function isSameService(train: TrainSummary, leg: JourneyPlanLeg): boolean {

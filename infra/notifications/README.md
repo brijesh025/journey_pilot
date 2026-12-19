@@ -101,13 +101,13 @@ In **Lambda → Create function → Author from scratch**:
 
 Set these Lambda environment variables:
 
-| Name | Value |
-|---|---|
-| `DYNAMODB_TRIPS_TABLE` | `JourneyPilot` |
-| `RailRadarAPI_KEY` | The server-side RailRadar key; store it as a Lambda environment secret and never expose it to the browser. |
-| `SES_FROM_EMAIL` | The sender address verified in SES. |
-| `APP_BASE_URL` | The deployed JourneyPilot URL, including `https://`. |
-| `NOTIFICATION_SCHEDULE_GROUP` | `default` |
+| Name                            | Value                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `DYNAMODB_TRIPS_TABLE`        | `JourneyPilot`                                                                                           |
+| `RailRadarAPI_KEY`            | The server-side RailRadar key; store it as a Lambda environment secret and never expose it to the browser. |
+| `SES_FROM_EMAIL`              | The sender address verified in SES.                                                                        |
+| `APP_BASE_URL`                | The deployed JourneyPilot URL, including `https://`.                                                     |
+| `NOTIFICATION_SCHEDULE_GROUP` | `default`                                                                                                |
 
 Lambda supplies `AWS_REGION` itself. Do not try to set that reserved variable.
 
@@ -171,11 +171,11 @@ the trip and sends email.
 
 In the Amplify app's environment variables, add:
 
-| Name | Value |
-|---|---|
-| `NOTIFICATION_CHECKER_FUNCTION_ARN` | ARN shown on the Lambda function page. |
+| Name                                       | Value                                              |
+| ------------------------------------------ | -------------------------------------------------- |
+| `NOTIFICATION_CHECKER_FUNCTION_ARN`      | ARN shown on the Lambda function page.             |
 | `NOTIFICATION_SCHEDULER_TARGET_ROLE_ARN` | ARN shown for `JourneyPilotSchedulerInvokeRole`. |
-| `NOTIFICATION_SCHEDULE_GROUP` | `default` |
+| `NOTIFICATION_SCHEDULE_GROUP`            | `default`                                        |
 
 The app already needs `AWS_REGION=ap-south-1` and
 `DYNAMODB_TRIPS_TABLE=JourneyPilot`. Save the variables and redeploy the app.

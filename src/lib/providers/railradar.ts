@@ -1,6 +1,6 @@
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 import type { LiveStop, LiveTrainStatus } from "@/lib/journey/live";
-import { RailwayProviderError, type LiveStatusProvider, type RailwayProvider } from "@/lib/providers/types";
+import { RailwayProviderError, type LiveStatusProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest } from "@/lib/providers/types";
 
 type RailRadarEnvelope<T> = { success: boolean; data?: T; error?: { code?: string; message?: string }; meta?: { traceId?: string } };
 const BASE_URL = "https://api.railradar.in/v1";
@@ -57,7 +57,19 @@ export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatu
   };
 }
 
-export class RailRadarProvider implements RailwayProvider, LiveStatusProvider {
+export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, RoutePlannerProvider {
+  async planJourney(input: RoutePlannerRequest): Promise<unknown> {
+    const key = process.env.RailRadarAPI_KEY;
+    if (!key) throw new RailwayProviderError("CONFIGURATION_ERROR", "Railway provider is not configured", 503);
+    let response: Response;
+    try {
+      response = await fetch(`${BASE_URL}/journeys/plan`, { method: "POST", headers: { Authorization: `Bearer ${key}`, Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify({ stops: [{ station: required(input.from, "Starting station") }, { station: required(input.to, "Destination") }], date: required(input.date, "Journey date"), maxTransfers: input.maxTransfers, minTransferMinutes: input.minTransferMinutes, maxItineraries: input.maxItineraries }), signal: AbortSignal.timeout(15_000), cache: "no-store" });
+    } catch { throw new RailwayProviderError("UNAVAILABLE", "Railway route planner is unreachable", 503); }
+    const body = await response.json() as RailRadarEnvelope<unknown>;
+    if (!response.ok || !body.success || body.data === undefined) throw mapError(response.status, body);
+    return body.data;
+  }
+
   async getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus> {
     const query = new URLSearchParams({ haltsOnly: "true" });
     if (startDate) query.set("date", startDate);

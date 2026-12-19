@@ -39,6 +39,9 @@ export interface LiveStatusProvider {
   getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus>;
 }
 
+export type RoutePlannerRequest = { from: string; to: string; date: string; maxTransfers: 0 | 1 | 2; minTransferMinutes: number; maxItineraries: number };
+export interface RoutePlannerProvider { planJourney(input: RoutePlannerRequest): Promise<unknown> }
+
 export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}
 
 export type ProviderHealth = {

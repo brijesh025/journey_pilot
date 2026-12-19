@@ -14,12 +14,24 @@ const verifier = CognitoJwtVerifier.create({
 });
 
 export async function getAuthenticatedSubject(request: Request): Promise<string | null> {
+  return (await getAuthenticatedIdentity(request))?.subject ?? null;
+}
+
+export type AuthenticatedIdentity = { subject: string; email: string | null; emailVerified: boolean };
+
+export async function getAuthenticatedIdentity(request: Request): Promise<AuthenticatedIdentity | null> {
   const authorization = request.headers.get("authorization");
   if (!authorization?.startsWith("Bearer ")) return null;
 
   try {
     const payload = await verifier.verify(authorization.slice("Bearer ".length));
-    return typeof payload.sub === "string" ? payload.sub : null;
+    if (typeof payload.sub !== "string") return null;
+    const emailVerified = payload.email_verified === true;
+    return {
+      subject: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : null,
+      emailVerified,
+    };
   } catch {
     return null;
   }

@@ -8,11 +8,12 @@ import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBo
 import { calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
 import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
 import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
+import { defaultTripMonitoringPreferences, type TripMonitoringPreferences } from "@/lib/notifications/types";
 import AuthGate, { useAuth } from "@/components/AuthGate";
 
 type ApiError = { error?: { message?: string } };
 type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[] };
-type SavedTrip = { plan: JourneyPlan; updatedAt: string };
+type SavedTrip = { plan: JourneyPlan; updatedAt: string; monitoring?: TripMonitoringPreferences };
 
 async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const session = await fetchAuthSession();
@@ -53,6 +54,9 @@ function JourneyPlanner() {
   const [savedTrips, setSavedTrips] = useState<SavedTrip[]>([]);
   const [tripMessage, setTripMessage] = useState("");
   const [tripLoading, setTripLoading] = useState(false);
+  const [monitoring, setMonitoring] = useState<TripMonitoringPreferences>(defaultTripMonitoringPreferences);
+  const [monitoringSaving, setMonitoringSaving] = useState(false);
+  const [monitoringMessage, setMonitoringMessage] = useState("");
   const cloudReady = useRef(false);
   const firstPlanLoad = useRef(false);
   const requestedAlternatives = useRef(new Set<string>());
@@ -72,7 +76,10 @@ function JourneyPlanner() {
         if (cancelled) return;
         const ordered = [...data].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
         setSavedTrips(ordered);
-        if (ordered[0]?.plan) setPlan(ordered[0].plan);
+        if (ordered[0]?.plan) {
+          setPlan(ordered[0].plan);
+          setMonitoring({ ...defaultTripMonitoringPreferences, ...ordered[0].monitoring });
+        }
         cloudReady.current = true;
         firstPlanLoad.current = true;
         setTripMessage(ordered.length ? "Saved journeys loaded." : "Your journeys will save to your account.");
@@ -95,7 +102,7 @@ function JourneyPlanner() {
       })
         .then((response) => readJson<{ data: { tripId: string } }>(response))
         .then(() => {
-          setSavedTrips((current) => [{ plan, updatedAt: new Date().toISOString() }, ...current.filter((trip) => trip.plan.id !== plan.id)]);
+          setSavedTrips((current) => [{ ...current.find((trip) => trip.plan.id === plan.id), plan, updatedAt: new Date().toISOString() }, ...current.filter((trip) => trip.plan.id !== plan.id)]);
           setTripMessage("Journey saved to your account.");
         })
         .catch((saveError) => setTripMessage(saveError instanceof Error ? saveError.message : "Could not save journey."));
@@ -145,7 +152,7 @@ function JourneyPlanner() {
   }, [loadAlternatives, reviewRisks]);
 
   function chooseMode(nextMode: JourneyPlan["mode"]) {
-    setMode(nextMode); setPlan(createJourneyPlan(nextMode)); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setError("");
+    setMode(nextMode); setPlan(createJourneyPlan(nextMode)); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setError("");
   }
 
   async function findNextTrains(event: FormEvent) {
@@ -201,16 +208,34 @@ function JourneyPlanner() {
   }
 
   function startNewPlan() {
-    setPlan(createJourneyPlan(mode)); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setDate(todayLocal()); setPnr(""); setError("");
+    setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setDate(todayLocal()); setPnr(""); setError("");
   }
 
   async function removeSavedTrip(tripId: string) {
     try {
       await readJson(await authenticatedFetch(`/api/trips?tripId=${encodeURIComponent(tripId)}`, { method: "DELETE" }));
       setSavedTrips((current) => current.filter((trip) => trip.plan.id !== tripId));
-      if (plan.id === tripId) setPlan(createJourneyPlan(mode));
+      if (plan.id === tripId) { setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); }
       setTripMessage("Saved journey deleted.");
     } catch (deleteError) { setTripMessage(deleteError instanceof Error ? deleteError.message : "Could not delete journey."); }
+  }
+
+  async function saveMonitoringPreferences() {
+    if (status !== "authenticated") { setMonitoringMessage("Sign in to enable email monitoring for this journey."); return; }
+    if (!plan.legs.length) { setMonitoringMessage("Add at least one train leg before enabling monitoring."); return; }
+    setMonitoringSaving(true); setMonitoringMessage("");
+    try {
+      const response = await authenticatedFetch("/api/trips/monitoring", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plan, preferences: monitoring }),
+      });
+      const result = await readJson<{ data: { preferences: TripMonitoringPreferences } }>(response);
+      setMonitoring(result.data.preferences);
+      setSavedTrips((current) => [{ ...current.find((trip) => trip.plan.id === plan.id), plan, monitoring: result.data.preferences, updatedAt: new Date().toISOString() }, ...current.filter((trip) => trip.plan.id !== plan.id)]);
+      setMonitoringMessage(result.data.preferences.enabled ? `Email monitoring is on. We will check every ${result.data.preferences.intervalMinutes} minutes.` : "Email monitoring is off for this journey.");
+    } catch (saveError) { setMonitoringMessage(saveError instanceof Error ? saveError.message : "Could not save monitoring settings."); }
+    finally { setMonitoringSaving(false); }
   }
 
 
@@ -227,7 +252,9 @@ function JourneyPlanner() {
         <div className="flex flex-1 gap-1 rounded-xl bg-slate-950/45 p-1"><button className={mode === "manual" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("manual")}>Create journey</button><button className={mode === "pnr" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("pnr")}>Import with PNR</button></div>
       </div>
 
-      {status === "authenticated" && <section className="rounded-2xl border border-cyan-400/15 bg-[#0c1828] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-white">Your saved journeys</h2><p className="mt-1 text-xs text-slate-400" aria-live="polite">{tripLoading ? "Loading…" : tripMessage}</p></div><span className="text-xs text-slate-500">{savedTrips.length} saved</span></div>{savedTrips.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{savedTrips.map((trip) => <div key={trip.plan.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${trip.plan.id === plan.id ? "border-cyan-400/40 bg-cyan-400/10" : "border-slate-700 bg-slate-950/30"}`}><button className="text-left text-xs text-slate-200" onClick={() => { setPlan(trip.plan); setMode(trip.plan.mode); }}><span className="block font-semibold">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} → {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span><span className="text-slate-500">{trip.plan.legs.length} legs</span></button><button className="text-xs text-rose-300" aria-label="Delete saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>×</button></div>)}</div>}</section>}
+      {status === "authenticated" && <section className="rounded-2xl border border-cyan-400/15 bg-[#0c1828] p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="font-semibold text-white">Your saved journeys</h2><p className="mt-1 text-xs text-slate-400" aria-live="polite">{tripLoading ? "Loading…" : tripMessage}</p></div><span className="text-xs text-slate-500">{savedTrips.length} saved</span></div>{savedTrips.length > 0 && <div className="mt-3 flex flex-wrap gap-2">{savedTrips.map((trip) => <div key={trip.plan.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${trip.plan.id === plan.id ? "border-cyan-400/40 bg-cyan-400/10" : "border-slate-700 bg-slate-950/30"}`}><button className="text-left text-xs text-slate-200" onClick={() => { setPlan(trip.plan); setMode(trip.plan.mode); setMonitoring({ ...defaultTripMonitoringPreferences, ...trip.monitoring }); setMonitoringMessage(""); }}><span className="block font-semibold">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} → {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span><span className="text-slate-500">{trip.plan.legs.length} legs{trip.monitoring?.enabled ? " · Email alerts on" : ""}</span></button><button className="text-xs text-rose-300" aria-label="Delete saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>×</button></div>)}</div>}</section>}
+
+      {status === "authenticated" && plan.legs.length > 0 && <EmailMonitoringCard preferences={monitoring} onChange={setMonitoring} onSave={() => void saveMonitoringPreferences()} saving={monitoringSaving} message={monitoringMessage} />}
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
         <div className="order-2 lg:order-1"><JourneyTimeline plan={plan} risks={reviewRisks} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} /></div>
@@ -289,6 +316,21 @@ function TrainOption({ train, risk, suggestionRank, onSelect }: { train: TrainSu
 
 function EmptyJourney() { return <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/20 px-6 text-center"><div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-300/10 text-2xl text-cyan-300">↕</div><h3 className="mt-5 text-lg font-bold text-white">Your route is waiting</h3><p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">Search for your first train or import a booked leg. Each connection will appear here as a simple vertical journey.</p></div>; }
 function SectionHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) { return <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">{eyebrow}</p><h2 className="mt-2 text-2xl font-bold tracking-tight text-white">{title}</h2><p className="mt-2 text-sm leading-6 text-slate-400">{description}</p></div>; }
+function EmailMonitoringCard({ preferences, onChange, onSave, saving, message }: { preferences: TripMonitoringPreferences; onChange: (preferences: TripMonitoringPreferences) => void; onSave: () => void; saving: boolean; message: string }) {
+  const update = (changes: Partial<TripMonitoringPreferences>) => onChange({ ...preferences, ...changes });
+  return <section className="rounded-2xl border border-cyan-300/20 bg-gradient-to-br from-[#102237] to-[#0c1828] p-5 shadow-lg shadow-cyan-950/10">
+    <div className="flex flex-wrap items-start justify-between gap-4">
+      <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-cyan-300">Journey alerts</p><h2 className="mt-2 text-xl font-bold text-white">Email monitoring for this journey</h2><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Choose whether JourneyPilot checks train delays and emails you when a connection may be missed. Alerts use simple schedule and delay calculations.</p></div>
+      <label className="flex items-center gap-3 rounded-xl border border-slate-700 bg-slate-950/40 px-3 py-2 text-sm font-semibold text-slate-200"><input type="checkbox" checked={preferences.enabled} onChange={(event) => update({ enabled: event.target.checked })} className="h-4 w-4 accent-cyan-400" />Email alerts on</label>
+    </div>
+    <div className={`mt-4 grid gap-4 sm:grid-cols-2 ${preferences.enabled ? "" : "opacity-50"}`}>
+      <label className="flex flex-col gap-2 text-xs font-bold uppercase tracking-wide text-slate-500">Check frequency<select className="field normal-case tracking-normal" value={preferences.intervalMinutes} disabled={!preferences.enabled} onChange={(event) => update({ intervalMinutes: Number(event.target.value) as 30 | 60 })}><option value={30}>Every 30 minutes</option><option value={60}>Every 60 minutes</option></select></label>
+      <div className="space-y-2 text-sm text-slate-300"><label className="flex items-center gap-2"><input type="checkbox" checked={preferences.notifyOnDelay} disabled={!preferences.enabled} onChange={(event) => update({ notifyOnDelay: event.target.checked })} className="accent-cyan-400" />Email me about significant train delays</label><label className="flex items-center gap-2"><input type="checkbox" checked={preferences.notifyOnConnectionRisk} disabled={!preferences.enabled} onChange={(event) => update({ notifyOnConnectionRisk: event.target.checked })} className="accent-cyan-400" />Email me if a connection may be missed</label></div>
+    </div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3"><p aria-live="polite" className="text-xs text-slate-400">{message || "Settings apply only to the journey shown above. You can turn monitoring off at any time."}</p><button type="button" className="button px-5" onClick={onSave} disabled={saving}>{saving ? "Saving…" : "Save email settings"}</button></div>
+  </section>;
+}
+
 function DatePicker({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const selected = value ? parseDate(value) : null;
   const [open, setOpen] = useState(false);

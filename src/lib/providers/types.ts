@@ -33,6 +33,19 @@ export interface StationSearchProvider {
   findStations(query: string): Promise<Station[]>;
 }
 
+export type LiveTrainStatus = {
+  trainNumber: string;
+  journeyDate: string | null;
+  status: "running" | "not-started" | "completed" | "cancelled" | "unknown";
+  delayMinutes: number | null;
+  dataUpdatedAt: string | null;
+  isLive: boolean;
+};
+
+export interface LiveTrainStatusProvider {
+  getLiveTrainStatus(trainNumber: string, journeyDate?: string): Promise<LiveTrainStatus>;
+}
+
 export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}
 
 export type ProviderHealth = {

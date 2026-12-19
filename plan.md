@@ -143,38 +143,52 @@ Risk: High
 - Cache each connection search during the current page session to respect
   provider request limits.
 
-## Phase 4 — AWS-powered monitoring and notifications
+## Phase 4 — Opt-in email monitoring
 
 AWS must perform real product work and be visible in the application and demo.
 
 ### Suggested architecture
 
-- **DynamoDB**: journey plans, legs, risk state, event history, and notification
-  deduplication.
-- **Lambda**: connection-risk calculation and disruption processing.
-- **EventBridge**: controlled monitoring schedule for active journeys.
-- **SNS**: delay and connection-risk notifications.
-- **Amplify Hosting**: deploy the Next.js application for the shareable demo.
+- **DynamoDB**: journey plans, per-journey email preferences, last-check state,
+  and alert deduplication.
+- **EventBridge Scheduler**: run checks at the interval selected by the user.
+- **Lambda**: request live train status, apply deterministic delay and
+  connection rules, check alternative feasibility, and send opted-in alerts.
+- **Amazon SES**: send personalized transactional email to the user's verified
+  Cognito email address.
+- **Amplify Hosting**: host the Next.js application and manage the web session.
 
 ### Monitoring behavior
 
-- Monitor only active journey legs.
-- Stop monitoring completed or inactive journeys.
-- Avoid repeated provider calls when data is fresh or quota is low.
-- Record data freshness and the reason for every risk update.
-- Prevent duplicate notifications for the same delay event.
+- Monitoring is off by default and can be enabled or disabled per journey.
+- Let the user select a 30- or 60-minute check interval and choose delay and
+  missed-connection email alerts.
+- Start with one live status request per check for the next active journey leg;
+  only search for alternative trains when a connection is at risk.
+- Stop the schedule after all journey legs have completed or the user disables
+  monitoring or deletes the journey.
+- Record data freshness, delay, risk explanation, and alert deduplication state.
+- Send an email only when a new alert condition occurs or its delay severity
+  changes, not after every routine check.
+- Suggest alternatives only if their arrival leaves a positive transfer buffer
+  for every already-planned downstream leg. Prefer connections with at least
+  60 scheduled minutes, then the sooner suitable service. If no service keeps
+  the remaining route feasible, say that no safe alternative was found.
 
 ### Provider resilience
 
 - Keep each external capability behind its own provider interface: train
-  search, PNR lookup, and future live-status services can use different
-  providers.
+  search, PNR lookup, and live-status services can use different providers.
 - Add a second provider by implementing only the required capability
   interface and registering that adapter.
 - Handle provider timeout, rate limit, invalid input, unavailable data, and
   authentication errors consistently.
 - Use cached or explicitly simulated data when live data is unavailable.
 - Never make the risk engine depend directly on RailRadar field names.
+- Normalize provider day numbering into zero-based JourneyPilot date offsets at
+  the provider adapter boundary.
+- Keep train recommendation behind the strategy interface so the deterministic
+  rules can later be replaced by an AI/ML predictor.
 
 ---
 

@@ -5,11 +5,14 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "package:notification-worker": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/notifications/package.ps1",
     "start": "next start",
     "lint": "eslint"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-scheduler": "^3.1194.0",
+    "@aws-sdk/client-sesv2": "^3.1194.0",
     "@aws-sdk/lib-dynamodb": "^3.1193.0",
     "aws-amplify": "^6.22.3",
     "aws-jwt-verify": "^5.2.1",
@@ -22,9 +25,13 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^10",
     "eslint-config-next": "16.5.2",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
   }
 }

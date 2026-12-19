@@ -1,7 +1,19 @@
-import { DeleteCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getAuthenticatedSubject } from "@/lib/auth/server";
 import { dynamo, tableName } from "@/lib/db/dynamodb";
+import { deleteMonitoringSchedule } from "@/lib/notifications/scheduler";
 import type { JourneyPlan } from "@/lib/journey/types";
+
+function normalizeLegacyPlan(plan: JourneyPlan): JourneyPlan {
+  return {
+    ...plan,
+    legs: plan.legs.map((leg) => leg.mode !== "manual" ? leg : ({
+      ...leg,
+      departureDay: leg.departureDay === null ? null : Math.max(0, leg.departureDay - 1),
+      arrivalDay: leg.arrivalDay === null ? null : Math.max(0, leg.arrivalDay - 1),
+    })),
+  };
+}
 
 export async function GET(request: Request) {
   const userId = await getAuthenticatedSubject(request);
@@ -14,7 +26,16 @@ export async function GET(request: Request) {
       ExpressionAttributeNames: { "#userId": "userId" },
       ExpressionAttributeValues: { ":userId": userId },
     }));
-    return Response.json({ data: result.Items ?? [] });
+    const data = (result.Items ?? []).map((item) => {
+      const monitoring = item.monitoring as Record<string, unknown> | undefined;
+      const plan = item.plan as JourneyPlan | undefined;
+      const normalizedPlan = plan && item.timeModelVersion !== 2 ? normalizeLegacyPlan(plan) : plan;
+      const safeItem = { ...item, ...(normalizedPlan ? { plan: normalizedPlan, timeModelVersion: 2 } : {}) };
+      if (!monitoring) return safeItem;
+      const { recipientEmail: _recipientEmail, ...publicMonitoring } = monitoring;
+      return { ...safeItem, monitoring: publicMonitoring };
+    });
+    return Response.json({ data });
   } catch {
     return Response.json({ error: { message: "Could not load saved journeys from DynamoDB." } }, { status: 500 });
   }
@@ -44,11 +65,12 @@ export async function POST(request: Request) {
     await dynamo.send(new UpdateCommand({
       TableName: tableName,
       Key: { userId, tripId: plan.id },
-      UpdateExpression: name ? "SET #plan = :plan, #updatedAt = :updatedAt, #name = :name" : "SET #plan = :plan, #updatedAt = :updatedAt",
-      ExpressionAttributeNames: { "#plan": "plan", "#updatedAt": "updatedAt", ...(name ? { "#name": "name" } : {}) },
+      UpdateExpression: name ? "SET #plan = :plan, #updatedAt = :updatedAt, #timeModelVersion = :timeModelVersion, #name = :name" : "SET #plan = :plan, #updatedAt = :updatedAt, #timeModelVersion = :timeModelVersion",
+      ExpressionAttributeNames: { "#plan": "plan", "#updatedAt": "updatedAt", "#timeModelVersion": "timeModelVersion", ...(name ? { "#name": "name" } : {}) },
       ExpressionAttributeValues: {
         ":plan": plan,
         ":updatedAt": new Date().toISOString(),
+        ":timeModelVersion": 2,
         ...(name ? { ":name": name } : {}),
       },
     }));
@@ -65,6 +87,10 @@ export async function DELETE(request: Request) {
   if (!tripId) return Response.json({ error: { message: "A tripId is required." } }, { status: 400 });
 
   try {
+    const existing = await dynamo.send(new GetCommand({ TableName: tableName, Key: { userId, tripId } }));
+    if ((existing.Item?.monitoring as { enabled?: boolean } | undefined)?.enabled) {
+      await deleteMonitoringSchedule(userId, tripId);
+    }
     await dynamo.send(new DeleteCommand({ TableName: tableName, Key: { userId, tripId } }));
     return Response.json({ data: { tripId } });
   } catch {

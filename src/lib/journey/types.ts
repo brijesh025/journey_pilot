@@ -13,12 +13,14 @@ export type TrainSummary = {
     code: string;
     name: string;
     departure: string | null;
+    /** Zero-based day offset from journeyDate. */
     day: number | null;
   };
   to: {
     code: string;
     name: string;
     arrival: string | null;
+    /** Zero-based day offset from journeyDate. */
     day: number | null;
   };
   durationMinutes: number | null;
@@ -53,7 +55,9 @@ export type JourneyPlanLeg = {
   destination: Station;
   departure: string | null;
   arrival: string | null;
+  /** Zero-based day offsets from journeyDate. */
   departureDay: number | null;
+  /** Zero-based day offsets from journeyDate. */
   arrivalDay: number | null;
   durationMinutes: number | null;
   distanceKm: number | null;

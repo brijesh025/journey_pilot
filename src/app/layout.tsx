@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import "./light-theme.css";
-import { ThemeScript, ThemeToggle } from "@/components/ThemeToggle";
+import { ThemeScript } from "@/components/ThemeToggle";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -17,6 +17,10 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "JourneyPilot",
   description: "Plan and manage railway journeys.",
+  icons: {
+    icon: "/Travel%20Train%20Navigation%20Logo.png",
+    apple: "/Travel%20Train%20Navigation%20Logo.png",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -26,7 +30,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col"><ThemeScript /><ThemeToggle />{children}</body>
+      <body className="min-h-full flex flex-col"><ThemeScript />{children}</body>
     </html>
   );
 }

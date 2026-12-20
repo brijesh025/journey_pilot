@@ -37,3 +37,5 @@ body { background: #07111f; color: #f8fafc; font-family: Arial, Helvetica, sans-
 .calendar-nav { @apply flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 text-lg text-slate-300 transition hover:border-cyan-400 hover:text-cyan-300; }
 .calendar-day { @apply h-8 w-8 rounded-lg text-xs text-slate-300 transition hover:bg-cyan-400/15 hover:text-cyan-200; }
 .calendar-day-selected { @apply bg-cyan-400 font-bold text-slate-950 hover:bg-cyan-300 hover:text-slate-950; }
+
+button:not(:disabled) { cursor: pointer; }

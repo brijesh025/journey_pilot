@@ -18,7 +18,7 @@ export async function PUT(request: Request) {
     plan = body.plan as JourneyPlan;
     const settings = body.preferences;
     if (!plan || typeof plan.id !== "string" || !Array.isArray(plan.legs) || plan.legs.length === 0 || plan.legs.length > 20) {
-      return Response.json({ error: { message: "Save at least one journey leg before enabling monitoring." } }, { status: 400 });
+      return Response.json({ error: { message: "Save at least one train before enabling monitoring." } }, { status: 400 });
     }
     if (!settings || typeof settings.enabled !== "boolean" || !intervals.includes(settings.intervalMinutes as 30 | 60) || typeof settings.notifyOnDelay !== "boolean" || typeof settings.notifyOnConnectionRisk !== "boolean") {
       return Response.json({ error: { message: "Monitoring settings are invalid." } }, { status: 400 });

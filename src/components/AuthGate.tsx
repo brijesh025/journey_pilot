@@ -7,7 +7,7 @@ import { configureAmplify } from "@/lib/auth/amplify";
 type AuthMode = "signin" | "signup" | "confirm" | "forgot" | "reset";
 type AuthStatus = "checking" | "authenticated" | "guest";
 type CognitoError = { name?: string; message?: string };
-type AuthContextValue = { status: AuthStatus; email: string; guestName: string; openAuth: (mode?: AuthMode) => void; openGuestPrompt: () => void };
+type AuthContextValue = { status: AuthStatus; email: string; guestName: string; openAuth: (mode?: AuthMode) => void; openGuestPrompt: () => void; signOutUser: () => Promise<void> };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 configureAmplify();
@@ -50,9 +50,10 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   }, []);
 
   const openAuth = (mode: AuthMode = "signin") => { setGuestPrompt(false); setAuthMode(mode); };
-  const contextValue: AuthContextValue = { status, email, guestName, openAuth, openGuestPrompt: () => setGuestPrompt(true) };
+  const signOutUser = async () => { await signOut(); setEmail(""); setStatus("guest"); };
+  const contextValue: AuthContextValue = { status, email, guestName, openAuth, openGuestPrompt: () => setGuestPrompt(true), signOutUser };
 
-  return <AuthContext.Provider value={contextValue}><div className="relative"><div className="mx-auto flex max-w-7xl items-center justify-end gap-3 px-4 pt-4 text-xs text-slate-400 sm:px-8">{status === "authenticated" ? <><span className="hidden sm:inline">Signed in as {email}</span><button className="button-secondary" onClick={async () => { await signOut(); setEmail(""); setStatus("guest"); }}>Sign out</button></> : <><span className="hidden sm:inline">Guest mode</span><button className="button-secondary" onClick={() => openAuth("signin")}>Sign in</button><button className="button" onClick={() => openAuth("signup")}>Sign up</button></>}</div>{children}{authMode && <AuthModal initialMode={authMode} onClose={() => setAuthMode(null)} onAuthenticated={(userEmail) => { setEmail(userEmail); setStatus("authenticated"); setAuthMode(null); }} />}{guestPrompt && <GuestPrompt onClose={() => setGuestPrompt(false)} onSave={(name) => { setGuestName(name); setGuestPrompt(false); }} onAuth={() => openAuth("signup")} />}</div></AuthContext.Provider>;
+  return <AuthContext.Provider value={contextValue}><div className="relative">{children}{authMode && <AuthModal initialMode={authMode} onClose={() => setAuthMode(null)} onAuthenticated={(userEmail) => { setEmail(userEmail); setStatus("authenticated"); setAuthMode(null); }} />}{guestPrompt && <GuestPrompt onClose={() => setGuestPrompt(false)} onSave={(name) => { setGuestName(name); setGuestPrompt(false); }} onAuth={() => openAuth("signup")} />}</div></AuthContext.Provider>;
 }
 
 function AuthModal({ initialMode, onClose, onAuthenticated }: { initialMode: AuthMode; onClose: () => void; onAuthenticated: (email: string) => void }) {

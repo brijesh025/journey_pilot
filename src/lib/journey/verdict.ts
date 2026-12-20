@@ -9,6 +9,13 @@ export function minimumTimeLeft(thresholds: RiskThresholds = defaultRiskThreshol
   return thresholds.defaultTransferMinutes + thresholds.minimumSafeBufferMinutes;
 }
 
+/** "changing from Platform 1 to Platform 6" when the time is based on platforms, otherwise "changing trains". */
+export function changeText(risk: ConnectionRisk): string {
+  const { transfer } = risk;
+  if (transfer?.basis !== "platforms") return "changing trains";
+  return transfer.from === transfer.to ? `changing trains on Platform ${transfer.from}` : `changing from Platform ${transfer.from} to Platform ${transfer.to}`;
+}
+
 export function verdictOf(risk: ConnectionRisk): Verdict {
   if (risk.level === "unknown") return "unconfirmed";
   return risk.level === "safe" ? "not-risky" : "risky";
@@ -37,13 +44,13 @@ export function explainVerdict(risk: ConnectionRisk, trainNumber: string, source
   const start = source === "simulation" ? `If ${trainNumber} arrives ${late}` : source === "live" ? `${trainNumber} is expected ${late}` : `By the timetable, with ${trainNumber} on time`;
   const join = source === "live" ? ". " : ", ";
   const say = (text: string) => `${start}${join}${source === "live" ? text[0].toUpperCase() + text.slice(1) : text}`;
-  const { defaultTransferMinutes: transfer, minimumSafeBufferMinutes: buffer } = thresholds;
+  const transfer = risk.transferMinutes, buffer = thresholds.minimumSafeBufferMinutes, change = changeText(risk);
 
   if (left < 0) return say(`the next train leaves ${durationLabel(-left)} before you arrive.`);
   if (left === 0) return say("the next train leaves just as you arrive.");
-  if (left < transfer) return say(`only ${durationLabel(left)} are left, less than the ${durationLabel(transfer)} we allow for changing trains.`);
-  if (left < transfer + buffer) return say(`${durationLabel(left)} are left. After ${durationLabel(transfer)} for changing trains, only ${durationLabel(left - transfer)} remain for extra delay, and we look for at least ${durationLabel(buffer)}.`);
-  return say(`${durationLabel(left)} are left. That covers ${durationLabel(transfer)} for changing trains and at least ${durationLabel(buffer)} for extra delay.`);
+  if (left < transfer) return say(`only ${durationLabel(left)} are left, less than the ${durationLabel(transfer)} we allow for ${change}.`);
+  if (left < transfer + buffer) return say(`${durationLabel(left)} are left. After ${durationLabel(transfer)} for ${change}, only ${durationLabel(left - transfer)} remain for extra delay, and we look for at least ${durationLabel(buffer)}.`);
+  return say(`${durationLabel(left)} are left. That covers ${durationLabel(transfer)} for ${change} and at least ${durationLabel(buffer)} for extra delay.`);
 }
 
 /**

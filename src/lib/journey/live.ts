@@ -1,5 +1,5 @@
 import { calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
-import type { ConnectionRisk, JourneyPlan } from "@/lib/journey/types";
+import type { ConnectionRisk, JourneyPlan, TransferEstimate } from "@/lib/journey/types";
 
 /** Provider-independent view of one train run. */
 export type LiveStop = {
@@ -10,6 +10,7 @@ export type LiveStop = {
   /** Observed when `arrived` is true, otherwise the provider's estimate. */
   arrivalDelayMinutes: number | null;
   arrived: boolean;
+  platform?: string | null;
 };
 
 export type LiveTrainStatus = {
@@ -30,6 +31,8 @@ export type LegLive = {
   delayMinutes: number;
   message: string;
   updatedAt: string | null;
+  /** Expected arrival platform at the change station, when the report has one. */
+  platform?: string | null;
 };
 
 export const STALE_AFTER_MINUTES = 45;
@@ -42,6 +45,12 @@ const late = (minutes: number) => minutes > 0 ? `${minutes} min late` : "on time
 
 /** The delay that matters for a connection is the one at the station where the traveller changes trains. */
 export function liveForLeg(status: LiveTrainStatus, destinationCode: string, now: Date): LegLive {
+  const platform = status.stops.find((item) => item.code === destinationCode)?.platform;
+  const report = delayReport(status, destinationCode, now);
+  return platform ? { ...report, platform } : report;
+}
+
+function delayReport(status: LiveTrainStatus, destinationCode: string, now: Date): LegLive {
   const { updatedAt } = status;
   if (status.disrupted) return { source: "disrupted", delayMinutes: 0, updatedAt, message: `Train ${status.trainNumber} has a cancellation, diversion or reschedule notice. Check the official railway enquiry before relying on this connection.` };
 
@@ -71,9 +80,15 @@ export function effectiveDelay(legId: string, live: Record<string, LegLive>, sim
   return simulated[legId] ?? (live[legId]?.source === "live" ? live[legId].delayMinutes : 0);
 }
 
-export function calculateLiveConnectionRisks(plan: JourneyPlan, live: Record<string, LegLive>, simulated: Record<string, number> = {}): ConnectionRisk[] {
+export function calculateLiveConnectionRisks(plan: JourneyPlan, live: Record<string, LegLive>, simulated: Record<string, number> = {}, transfers: Record<string, TransferEstimate> = {}): ConnectionRisk[] {
   const delays = Object.fromEntries(plan.legs.map((leg) => [leg.id, effectiveDelay(leg.id, live, simulated)]));
-  return calculateConnectionRisks(plan, defaultRiskThresholds, delays).map((risk) => {
+  // Each connection has its own changing time, so each pair of legs is worked out separately.
+  const risks = plan.legs.slice(0, -1).flatMap((leg, index) => {
+    const transfer = transfers[leg.id];
+    const thresholds = transfer ? { ...defaultRiskThresholds, defaultTransferMinutes: transfer.minutes } : defaultRiskThresholds;
+    return calculateConnectionRisks({ ...plan, legs: [leg, plan.legs[index + 1]] }, thresholds, delays).map((risk) => transfer ? { ...risk, transfer } : risk);
+  });
+  return risks.map((risk) => {
     // Never call a connection safe while its first train may be cancelled or diverted.
     if (live[risk.fromLegId]?.source !== "disrupted" || simulated[risk.fromLegId] !== undefined) return risk;
     return { ...risk, level: "unknown", explanation: live[risk.fromLegId].message };

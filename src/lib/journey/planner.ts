@@ -55,7 +55,7 @@ export function normalizeRoutePlans(payload: unknown, requestedDate?: string): P
       const departureDay = dayOffset(baseDate, providerJourneyDate);
       const journeyDate = requestedDate ? dateAtOffset(requestedDate, departureDay) : providerJourneyDate;
       const arrivalDay = dayOffset(providerJourneyDate, leg.to?.date);
-      return { id: `assist-${index}-${leg.train?.number ?? "train"}-${journeyDate}`, mode: "manual", journeyDate, trainNumber: leg.train?.number ?? "", trainName: leg.train?.name ?? "Train", source: station(leg.from?.code, leg.from?.name), destination: station(leg.to?.code, leg.to?.name), departure: leg.from?.departure ?? null, arrival: leg.to?.arrival ?? null, departureDay: requestedDate ? 0 : departureDay, arrivalDay, durationMinutes: leg.durationMinutes ?? null, distanceKm: leg.distanceKm ?? null, runDays: [], bookingStatus: null };
+      return { id: `assist-${index}-${leg.train?.number ?? "train"}-${journeyDate}`, mode: "manual", journeyDate, trainNumber: leg.train?.number ?? "", trainName: leg.train?.name ?? "Train", source: station(leg.from?.code, leg.from?.name), destination: station(leg.to?.code, leg.to?.name), departure: leg.from?.departure ?? null, arrival: leg.to?.arrival ?? null, departureDay: 0, arrivalDay, durationMinutes: leg.durationMinutes ?? null, distanceKm: leg.distanceKm ?? null, runDays: [], bookingStatus: null };
     });
     const key = mapped.map((leg) => `${leg.trainNumber}:${leg.journeyDate}:${leg.source.code}`).join("|");
     if (seen.has(key)) return [];

@@ -2,14 +2,16 @@
 
 import { catchableAlternatives, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { calculateLiveConnectionRisks, type LegLive } from "@/lib/journey/live";
-import { absoluteTime } from "@/lib/journey/risk";
-import type { ConnectionRisk, JourneyPlanLeg } from "@/lib/journey/types";
+import { absoluteTime, defaultRiskThresholds } from "@/lib/journey/risk";
+import type { ConnectionRisk, JourneyPlanLeg, TransferEstimate } from "@/lib/journey/types";
 import { explainVerdict, minimumTimeLeft, timeLeft, verdictOf, type Verdict } from "@/lib/journey/verdict";
 
 type TrainsState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[]; date?: string };
 
 const MAX_SUGGESTIONS = 3;
 const SLIDER_MAX = 240;
+const STANDARD_TRANSFER = defaultRiskThresholds.defaultTransferMinutes;
+
 const verdictText: Record<Verdict, string> = { risky: "Risky connection", "not-risky": "Not risky", unconfirmed: "Can't confirm" };
 const verdictTone: Record<Verdict, { card: string; text: string; icon: string }> = {
   risky: { card: "border-rose-400/35 bg-rose-400/5", text: "text-rose-300", icon: "!" },
@@ -40,11 +42,13 @@ function StatusLabel({ live, loading }: { live?: LegLive; loading: boolean }) {
   return <span className={`rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${tone}`}>{label}</span>;
 }
 
-function TrainSuggestions({ title, state, fromLeg, toLeg, delayMinutes, onRetry }: { title: string; state: TrainsState; fromLeg: JourneyPlanLeg; toLeg: JourneyPlanLeg; delayMinutes: number; onRetry: () => void }) {
+function TrainSuggestions({ title, state, fromLeg, toLeg, risk: connection, onRetry }: { title: string; state: TrainsState; fromLeg: JourneyPlanLeg; toLeg: JourneyPlanLeg; risk: ConnectionRisk; onRetry: () => void }) {
   const date = state.date ?? toLeg.journeyDate;
-  const options = catchableAlternatives(state.options.map(({ train }) => train), fromLeg, date, delayMinutes).slice(0, MAX_SUGGESTIONS);
+  // Their platforms are not looked up, so allow enough time to reach the farthest one.
+  const changeMinutes = connection.transfer?.farthestMinutes ?? STANDARD_TRANSFER;
+  const options = catchableAlternatives(state.options.map(({ train }) => train), fromLeg, date, connection.delayMinutes, changeMinutes).slice(0, MAX_SUGGESTIONS);
   const planned = absoluteTime(toLeg.arrival, toLeg.journeyDate, toLeg.arrivalDay);
-  const message = options.length ? "" : state.options.length ? `None of the trains found for ${formatDay(date)} leave at least ${formatSpan(minimumTimeLeft())} for this change.` : state.error;
+  const message = options.length ? "" : state.options.length ? `None of the trains found for ${formatDay(date)} leave at least ${formatSpan(minimumTimeLeft({ ...defaultRiskThresholds, defaultTransferMinutes: changeMinutes }))} for this change.` : state.error;
 
   return <div className="mt-3 space-y-2">
     <p className="text-xs font-bold uppercase tracking-[0.16em] text-cyan-300">{title}</p>
@@ -66,8 +70,8 @@ function TrainSuggestions({ title, state, fromLeg, toLeg, delayMinutes, onRetry 
   </div>;
 }
 
-function Simulator({ fromLeg, toLeg, delay, startDelay, trains, onSimulate, onShowTrains, onRetry }: { fromLeg: JourneyPlanLeg; toLeg: JourneyPlanLeg; delay?: number; startDelay: number; trains?: TrainsState; onSimulate: (minutes: number | null) => void; onShowTrains: () => void; onRetry: () => void }) {
-  const [result] = delay === undefined ? [] : calculateLiveConnectionRisks({ id: "simulation", mode: "manual", legs: [fromLeg, toLeg] }, {}, { [fromLeg.id]: delay });
+function Simulator({ fromLeg, toLeg, transfer, delay, startDelay, trains, onSimulate, onShowTrains, onRetry }: { fromLeg: JourneyPlanLeg; toLeg: JourneyPlanLeg; transfer?: TransferEstimate; delay?: number; startDelay: number; trains?: TrainsState; onSimulate: (minutes: number | null) => void; onShowTrains: () => void; onRetry: () => void }) {
+  const [result] = delay === undefined ? [] : calculateLiveConnectionRisks({ id: "simulation", mode: "manual", legs: [fromLeg, toLeg] }, {}, { [fromLeg.id]: delay }, transfer && { [fromLeg.id]: transfer });
   const verdict = result && verdictOf(result);
   const value = delay ?? startDelay;
   return <details className="mt-4 rounded-xl border border-slate-700/70 bg-slate-950/35">
@@ -78,7 +82,7 @@ function Simulator({ fromLeg, toLeg, delay, startDelay, trains, onSimulate, onSh
       {result && verdict && <div className="mt-3">
         <p className="text-sm leading-6 text-slate-300" aria-live="polite"><strong className={verdictTone[verdict].text}>Simulation: {verdictText[verdict]}.</strong> {explainVerdict(result, fromLeg.trainNumber, "simulation")}</p>
         {verdict === "risky" && (trains?.loaded
-          ? <TrainSuggestions title="Trains for this what-if delay" state={trains} fromLeg={fromLeg} toLeg={toLeg} delayMinutes={result.delayMinutes} onRetry={onRetry} />
+          ? <TrainSuggestions title="Trains for this what-if delay" state={trains} fromLeg={fromLeg} toLeg={toLeg} risk={result} onRetry={onRetry} />
           : <button type="button" className="button-secondary mt-2" onClick={onShowTrains} disabled={trains?.loading}>{trains?.loading ? "Finding trains…" : "Show trains for this delay"}</button>)}
         <button type="button" className="button-secondary mt-3" onClick={() => onSimulate(null)}>Reset simulation</button>
       </div>}
@@ -95,7 +99,6 @@ export function ConnectionBlock({ fromLeg, toLeg, risk, live, liveLoading, simul
   const arrival = absoluteTime(fromLeg.arrival, fromLeg.journeyDate, fromLeg.arrivalDay);
   const departure = absoluteTime(toLeg.departure, toLeg.journeyDate, toLeg.departureDay);
   const updated = live?.updatedAt ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" }).format(new Date(live.updatedAt)) : null;
-  const left = timeLeft(risk);
   // With a cancellation notice or missing times we cannot promise that any later train can be caught.
   const showTrains = !checking && verdict !== "unconfirmed";
 
@@ -120,10 +123,12 @@ export function ConnectionBlock({ fromLeg, toLeg, risk, live, liveLoading, simul
       <p>{updated && `Report time: ${updated} IST · `}<button type="button" className="font-semibold text-cyan-300 underline disabled:opacity-50" onClick={onRefreshLive} disabled={liveLoading}>Refresh live status</button></p>
     </div>
 
-    <Simulator fromLeg={fromLeg} toLeg={toLeg} delay={simulatedDelay} startDelay={Math.min(SLIDER_MAX, risk.delayMinutes)} trains={alternativeState} onSimulate={onSimulate} onShowTrains={onShowAlternatives} onRetry={onRetryAlternatives} />
+    {risk.transfer?.basis === "platforms" && <p className="mt-2 text-[11px] leading-5 text-slate-500">Changing time is estimated from the expected platforms, which can change. Station layout © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>.</p>}
+
+    <Simulator fromLeg={fromLeg} toLeg={toLeg} transfer={risk.transfer} delay={simulatedDelay} startDelay={Math.min(SLIDER_MAX, risk.delayMinutes)} trains={alternativeState} onSimulate={onSimulate} onShowTrains={onShowAlternatives} onRetry={onRetryAlternatives} />
 
     {showTrains && <div className="mt-4 border-t border-slate-700/70 pt-4">
-      {alternativeState?.loaded && <TrainSuggestions title={verdict === "risky" ? "Suggested trains instead" : "Other trains you could take"} state={alternativeState} fromLeg={fromLeg} toLeg={toLeg} delayMinutes={risk.delayMinutes} onRetry={onRetryAlternatives} />}
+      {alternativeState?.loaded && <TrainSuggestions title={verdict === "risky" ? "Suggested trains instead" : "Other trains you could take"} state={alternativeState} fromLeg={fromLeg} toLeg={toLeg} risk={risk} onRetry={onRetryAlternatives} />}
       {!alternativeState?.loaded && <button type="button" className="connection-alternatives-button inline-flex rounded-lg border border-blue-300/35 bg-blue-500/15 px-3 py-2 text-xs font-semibold text-blue-200 transition hover:border-blue-300/60 hover:bg-blue-500/25 disabled:cursor-wait disabled:opacity-60" onClick={onShowAlternatives} disabled={alternativeState?.loading}>{alternativeState?.loading ? "Finding other trains…" : "Show other trains"}</button>}
     </div>}
   </div></div>;

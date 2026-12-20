@@ -13,6 +13,7 @@ export type TrainSummary = {
     code: string;
     name: string;
     departure: string | null;
+    departurePlatform?: string | null;
     /** Zero-based day offset from journeyDate. */
     day: number | null;
   };
@@ -20,6 +21,7 @@ export type TrainSummary = {
     code: string;
     name: string;
     arrival: string | null;
+    arrivalPlatform?: string | null;
     /** Zero-based day offset from journeyDate. */
     day: number | null;
   };
@@ -37,7 +39,9 @@ export type ImportedJourney = {
   reservationUpto: Station;
   bookingStatus: string | null;
   departure?: string | null;
+  departurePlatform?: string | null;
   arrival?: string | null;
+  arrivalPlatform?: string | null;
   departureDay?: number | null;
   arrivalDay?: number | null;
   durationMinutes?: number | null;
@@ -54,7 +58,9 @@ export type JourneyPlanLeg = {
   source: Station;
   destination: Station;
   departure: string | null;
+  departurePlatform?: string | null;
   arrival: string | null;
+  arrivalPlatform?: string | null;
   /** Zero-based day offsets from journeyDate. */
   departureDay: number | null;
   /** Zero-based day offsets from journeyDate. */

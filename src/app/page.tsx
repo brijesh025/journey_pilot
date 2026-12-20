@@ -22,7 +22,7 @@ type SavedTrip = { plan: JourneyPlan; updatedAt: string; monitoring?: TripMonito
 
 const REFRESH_FAILED = " The refresh failed, so this is the last report received.";
 const WORKSPACE_TAB_KEY = "journeypilot-workspace-tab";
-type WorkspaceTab = "assistant" | "manual" | "pnr";
+type WorkspaceTab = "chat-ai" | "smart-explorer" | "manual" | "pnr";
 
 async function authenticatedFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const session = await fetchAuthSession();
@@ -50,6 +50,7 @@ function JourneyPlanner() {
   const [plan, setPlan] = useState<JourneyPlan>({ id: "draft", mode: "manual", legs: [] });
   const [mode, setMode] = useState<JourneyPlan["mode"]>("manual");
   const [assistantOpen, setAssistantOpen] = useState(true);
+  const [assistantView, setAssistantView] = useState<"chat" | "route">("chat");
   const [assistantOptions, setAssistantOptions] = useState<PlannedOption[]>([]);
   const [expandedAssistantOption, setExpandedAssistantOption] = useState<string | null>(null);
   const [savedJourneysCollapsed, setSavedJourneysCollapsed] = useState(false);
@@ -81,10 +82,16 @@ function JourneyPlanner() {
 
   useEffect(() => {
     try {
-      const savedTab = localStorage.getItem(WORKSPACE_TAB_KEY) as WorkspaceTab | null;
+      const savedTab = localStorage.getItem(WORKSPACE_TAB_KEY);
       if (savedTab === "manual" || savedTab === "pnr") {
         setMode(savedTab);
         setAssistantOpen(false);
+      } else if (savedTab === "smart-explorer") {
+        setAssistantOpen(true);
+        setAssistantView("route");
+      } else if (savedTab === "chat-ai" || savedTab === "assistant") {
+        setAssistantOpen(true);
+        setAssistantView("chat");
       }
     } catch { /* use the assistant tab when browser storage is unavailable */ }
   }, []);
@@ -159,9 +166,10 @@ function JourneyPlanner() {
     try { localStorage.setItem(WORKSPACE_TAB_KEY, tab); } catch { /* selection stays active for this visit */ }
   }
 
-  function openAssistantTab() {
+  function openAssistantTab(view: "chat" | "route") {
     setAssistantOpen(true);
-    rememberWorkspaceTab("assistant");
+    setAssistantView(view);
+    rememberWorkspaceTab(view === "chat" ? "chat-ai" : "smart-explorer");
   }
 
   const loadLive = useCallback(async (leg: JourneyPlanLeg, force = false) => {
@@ -342,28 +350,35 @@ function JourneyPlanner() {
             </button>
           </div>
         </div>
-        {!savedJourneysCollapsed && savedTrips.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
-          {savedTrips.map((trip) => <div key={trip.plan.id} className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950/30 py-1.5 pl-3 pr-1.5">
-            <button className="text-left text-xs text-slate-200" onClick={() => { setAssistantOpen(false); rememberWorkspaceTab(trip.plan.mode); setPlan(trip.plan); setMode(trip.plan.mode); setMonitoring({ ...defaultTripMonitoringPreferences, ...trip.monitoring }); setMonitoringMessage(""); }}>
-              <span className="block font-semibold">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} to {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span>
-              <span className="text-slate-500">{trip.plan.legs.length} train{trip.plan.legs.length === 1 ? "" : "s"} | {Math.max(0, trip.plan.legs.length - 1)} {trip.plan.legs.length === 2 ? "transfer" : "transfers"}{trip.monitoring?.enabled ? " | Email alerts on" : ""}</span>
+        {!savedJourneysCollapsed && savedTrips.length > 0 && <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {savedTrips.map((trip) => <div key={trip.plan.id} className="saved-journey-card flex min-w-0 items-center gap-3 rounded-2xl border border-slate-700/80 bg-gradient-to-br from-slate-950/55 to-slate-900/30 p-3 transition hover:border-cyan-300/30">
+            <button className="flex min-w-0 flex-1 flex-col gap-2 rounded-xl p-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-cyan-300" onClick={() => { setAssistantOpen(false); rememberWorkspaceTab(trip.plan.mode); setPlan(trip.plan); setMode(trip.plan.mode); setMonitoring({ ...defaultTripMonitoringPreferences, ...trip.monitoring }); setMonitoringMessage(""); }}>
+              <span className="break-words text-sm font-bold leading-5 text-slate-100">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} <span className="px-1 text-cyan-300">&rarr;</span> {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span>
+              <span className="saved-journey-meta flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                <span className="rounded-full bg-slate-800/80 px-2 py-1">{trip.plan.legs.length} train{trip.plan.legs.length === 1 ? "" : "s"}</span>
+                <span className="rounded-full bg-slate-800/80 px-2 py-1">{Math.max(0, trip.plan.legs.length - 1)} {trip.plan.legs.length === 2 ? "transfer" : "transfers"}</span>
+                {trip.monitoring?.enabled && <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-emerald-300">Email alerts on</span>}
+              </span>
             </button>
-            <button type="button" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rose-400/15 text-rose-300 transition hover:border-rose-400/50 hover:bg-rose-400/10 hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300" aria-label={`Remove saved journey from ${trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} to ${trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}`} title="Remove saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>
+            <button type="button" className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-rose-400/20 text-rose-300 transition hover:border-rose-400/50 hover:bg-rose-400/10 hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300" aria-label={`Remove saved journey from ${trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} to ${trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}`} title="Remove saved journey" onClick={() => void removeSavedTrip(trip.plan.id)}>
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-4 w-4"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8" /></svg>
             </button>
           </div>)}
         </div>}
       </section>}
 
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#0c1828] p-2 sm:flex-row sm:items-center">
-        <div className="flex flex-1 flex-wrap gap-1 rounded-xl bg-slate-950/45 p-1"><button className={!assistantOpen && mode === "manual" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("manual")}>Create journey</button><button className={assistantOpen ? "tab-active flex-1" : "tab flex-1"} onClick={openAssistantTab}>AI trip assistant <span className="ml-1 text-[10px] opacity-75">NEW</span></button><button className={!assistantOpen && mode === "pnr" ? "tab-active flex-1" : "tab flex-1"} onClick={() => chooseMode("pnr")}>Import with PNR</button></div>
-      </div>
+      <nav aria-label="Journey tools" className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-800 bg-[#0c1828] p-2 md:grid-cols-4">
+        <button type="button" aria-current={!assistantOpen && mode === "manual" ? "page" : undefined} className={!assistantOpen && mode === "manual" ? "tab-active" : "tab"} onClick={() => chooseMode("manual")}>Build my route</button>
+        <button type="button" aria-current={assistantOpen && assistantView === "chat" ? "page" : undefined} className={assistantOpen && assistantView === "chat" ? "tab-active" : "tab"} onClick={() => openAssistantTab("chat")}>ChatJourney AI</button>
+        <button type="button" aria-current={assistantOpen && assistantView === "route" ? "page" : undefined} className={assistantOpen && assistantView === "route" ? "tab-active" : "tab"} onClick={() => openAssistantTab("route")}>Smart Explorer AI</button>
+        <button type="button" aria-current={!assistantOpen && mode === "pnr" ? "page" : undefined} className={!assistantOpen && mode === "pnr" ? "tab-active" : "tab"} onClick={() => chooseMode("pnr")}>Import with PNR</button>
+      </nav>
 
       {status === "authenticated" && plan.legs.length > 0 && <EmailMonitoringCard preferences={monitoring} onChange={setMonitoring} onSave={() => void saveMonitoringPreferences()} saving={monitoringSaving} message={monitoringMessage} />}
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
         <div className="order-2 lg:order-1">{assistantOpen && assistantOptions.length ? <AssistantRouteOptions options={assistantOptions} expandedId={expandedAssistantOption} onExpand={setExpandedAssistantOption} onClose={() => { setAssistantOptions([]); setExpandedAssistantOption(null); }} onChoose={(option) => { setPlan(option.plan); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setExpandedAssistantOption(null); }} /> : <JourneyTimeline plan={plan} risks={shownRisks} live={live} liveLoading={liveLoading} simulated={simulated} onClose={() => { setPlan(createJourneyPlan("manual")); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setLive({}); setSimulated({}); }} onRefreshLive={(leg) => { void loadLive(leg, true); }} onSimulate={(legId, minutes) => setSimulated((current) => { const next = { ...current }; if (minutes === null) delete next[legId]; else next[legId] = minutes; return next; })} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />}</div>
-        <div className="order-1 lg:order-2">{assistantOpen ? <AssistantPlanner onOptions={(options) => { setAssistantOptions(options); setExpandedAssistantOption(null); }} /> : mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={formBoarding} editingIndex={editingIndex} rebuildingRoute={isRebuildingRoute} trains={recommendations.ordered} suggestedTrainNumbers={recommendations.suggestedTrainNumbers} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}</div>
+        <div className="order-1 lg:order-2">{assistantOpen ? <AssistantPlanner view={assistantView} onOptions={(options) => { setAssistantOptions(options); setExpandedAssistantOption(null); }} /> : mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={formBoarding} editingIndex={editingIndex} rebuildingRoute={isRebuildingRoute} trains={recommendations.ordered} suggestedTrainNumbers={recommendations.suggestedTrainNumbers} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}</div>
       </div>
     </div>
   </main>;
@@ -371,19 +386,17 @@ function JourneyPlanner() {
 
 function JourneyTimeline({ plan, risks, live, liveLoading, simulated, onClose, onRefreshLive, onSimulate, alternativeStates, onShowAlternatives, onEdit, onDelete }: { plan: JourneyPlan; risks: ConnectionRisk[]; live: Record<string, LegLive>; liveLoading: Record<string, boolean>; simulated: Record<string, number>; onClose: () => void; onRefreshLive: (leg: JourneyPlanLeg) => void; onSimulate: (legId: string, minutes: number | null) => void; alternativeStates: Record<string, AlternativeState>; onShowAlternatives: (risk: ConnectionRisk, force?: boolean) => void; onEdit?: (index: number) => void; onDelete: (index: number) => void }) {
   const route = plan.legs.length ? plan.legs.map((leg) => stationSummary(leg.source)).concat(stationSummary(plan.legs.at(-1)!.destination)) : [];
-  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-7"><div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-5"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">Your journey</p><h2 className="mt-2 text-2xl font-bold">{plan.legs.length ? route.join("  →  ") : "Your route will appear here"}</h2></div><div className="flex items-center gap-2">{plan.legs.length > 0 && <span className="rounded-full bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-400">{plan.legs.length} {plan.legs.length === 1 ? "train" : "trains"} · {Math.max(0, plan.legs.length - 1)} {plan.legs.length === 2 ? "transfer" : "transfers"}</span>}{plan.legs.length > 0 && <button type="button" className="button-secondary px-3 py-2 text-xs" onClick={onClose} aria-label="Close current journey">Close journey</button>}</div></div>{plan.legs.length ? <div className="mt-7">{plan.legs.map((leg, index) => <div key={leg.id}><TimelineLeg leg={leg} index={index} total={plan.legs.length} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)} />{index < plan.legs.length - 1 && <ConnectionBlock fromLeg={leg} toLeg={plan.legs[index + 1]} risk={risks[index]} live={live[leg.id]} liveLoading={Boolean(liveLoading[leg.id])} simulatedDelay={simulated[leg.id]} onRefreshLive={() => onRefreshLive(leg)} onSimulate={(minutes) => onSimulate(leg.id, minutes)} alternativeState={risks[index] ? alternativeStates[connectionKey(risks[index])] : undefined} onShowAlternatives={() => risks[index] && onShowAlternatives(risks[index])} onRetryAlternatives={() => risks[index] && onShowAlternatives(risks[index], true)} />}</div>)}</div> : <EmptyJourney />}</section>;
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-7"><div className="flex flex-wrap items-end gap-4 border-b border-slate-800 pb-5"><div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">Your journey</p><h2 className="mt-2 break-words text-2xl font-bold">{plan.legs.length ? route.join("  →  ") : "No journey selected"}</h2></div>{plan.legs.length > 0 && <div className="ml-auto flex shrink-0 items-center gap-3"><span className="rounded-full bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-400">{plan.legs.length} {plan.legs.length === 1 ? "train" : "trains"} · {Math.max(0, plan.legs.length - 1)} {plan.legs.length === 2 ? "transfer" : "transfers"}</span><button type="button" className="button-danger px-3 py-2 text-xs" onClick={onClose} aria-label="Close current journey">Close journey</button></div>}</div>{plan.legs.length ? <div className="mt-7">{plan.legs.map((leg, index) => <div key={leg.id}><TimelineLeg leg={leg} index={index} total={plan.legs.length} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)} />{index < plan.legs.length - 1 && <ConnectionBlock fromLeg={leg} toLeg={plan.legs[index + 1]} risk={risks[index]} live={live[leg.id]} liveLoading={Boolean(liveLoading[leg.id])} simulatedDelay={simulated[leg.id]} onRefreshLive={() => onRefreshLive(leg)} onSimulate={(minutes) => onSimulate(leg.id, minutes)} alternativeState={risks[index] ? alternativeStates[connectionKey(risks[index])] : undefined} onShowAlternatives={() => risks[index] && onShowAlternatives(risks[index])} onRetryAlternatives={() => risks[index] && onShowAlternatives(risks[index], true)} />}</div>)}</div> : <EmptyJourney />}</section>;
 }
 
 function TimelineLeg({ leg, index, total, onEdit, onDelete, showActions = true }: { leg: JourneyPlanLeg; index: number; total: number; onEdit?: () => void; onDelete: () => void; showActions?: boolean }) {
   return <div className="relative flex gap-4 sm:gap-5"><div className="flex w-8 shrink-0 flex-col items-center"><span className="timeline-dot bg-cyan-300 text-slate-950">{index + 1}</span><span className="w-px flex-1 bg-gradient-to-b from-cyan-300/50 to-slate-700" /></div><div className="min-w-0 flex-1 pb-5"><div className="mb-2 flex items-center gap-2"><span className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">{index === 0 ? "Start here" : `Train ${index + 1}`}</span><span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">{leg.mode === "pnr" ? "Booked" : "Planned"}</span></div><div className="rounded-2xl border border-slate-700/80 bg-slate-950/45 p-4 transition hover:border-cyan-400/40 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><p className="truncate text-lg font-bold text-white">{leg.trainNumber} <span className="font-medium text-slate-400">· {leg.trainName}</span></p><p className="mt-1 text-sm text-slate-400">{leg.source.name || leg.source.code} <span className="px-1 text-cyan-400">→</span> {leg.destination.name || leg.destination.code}</p></div>{showActions && <div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit station</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div>}</div><div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3"><TimeDetail label="Departs" value={leg.departure} date={formatLegDate(leg.journeyDate, leg.departureDay)} code={leg.source.code} /><TimeDetail label="Arrives" value={leg.arrival} date={formatLegDate(leg.journeyDate, leg.arrivalDay)} code={leg.destination.code} /><TimeDetail label="Travel time" value={leg.durationMinutes ? formatDuration(leg.durationMinutes) : "Unavailable"} date="" code={leg.journeyDate} /></div>{leg.bookingStatus && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-semibold text-emerald-300">Booking status: {leg.bookingStatus}</div>}</div>{index === total - 1 && <div className="mt-3 flex items-center gap-2 text-sm text-slate-400"><span className="h-2 w-2 rounded-full bg-emerald-300" />Final destination: <strong className="text-slate-200">{leg.destination.name || leg.destination.code}</strong></div>}</div></div>;
 }
 
-function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[]) => void }) {
-  const [assistantTab, setAssistantTab] = useState<"route" | "chat">("route");
+function AssistantPlanner({ view, onOptions }: { view: "chat" | "route"; onOptions: (options: PlannedOption[]) => void }) {
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
   const [travelDate, setTravelDate] = useState("");
-  const [priority, setPriority] = useState("balanced");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [chatInput, setChatInput] = useState("");
@@ -399,7 +412,7 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
     event.preventDefault();
     setError(""); setLoading(true);
     try {
-      const response = await fetch("/api/journeys/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: origin, to: destination, date: travelDate, maxTransfers: priority === "comfortable" ? 1 : 2, minTransferMinutes: priority === "safest" ? 90 : 60 }) });
+      const response = await fetch("/api/journeys/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: origin, to: destination, date: travelDate, maxTransfers: 2, minTransferMinutes: 60 }) });
       const result = await readJson<{ data: unknown }>(response);
       const plans = normalizeRoutePlans(result.data);
       onOptions(plans);
@@ -413,7 +426,7 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
     const content = chatInput.trim();
     if (!content || chatLoading) return;
     const nextMessages = [...chatMessages, { role: "user" as const, content }];
-    setChatMessages(nextMessages); setChatInput(""); setChatLoading(true); setChatError("");
+    setChatMessages(nextMessages); setChatLoading(true); setChatError("");
     try {
       const response = await fetch("/api/assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: nextMessages }) });
       const result = await readJson<{ data: { text: string; options: PlannedOption[] } }>(response);
@@ -426,28 +439,15 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
   }
 
   return <section className="rounded-[2rem] border border-cyan-400/20 bg-gradient-to-br from-[#102438] via-[#0c1828] to-[#0c1828] p-5 shadow-xl sm:p-7">
-    <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-300">AI trip assistant</p>
-    <h2 className="mt-2 text-2xl font-bold text-white">Tell us where you want to go</h2>
-    <p className="mt-2 text-sm leading-6 text-slate-400">We’ll compare practical train routes, journey time, estimated cost, transfer convenience, and connection risk.</p>
-    <div className="mt-6 flex gap-1 rounded-xl bg-slate-950/50 p-1" role="tablist" aria-label="Assistant mode">
-      <button type="button" role="tab" aria-selected={assistantTab === "route"} className={assistantTab === "route" ? "tab-active flex-1" : "tab flex-1"} onClick={() => setAssistantTab("route")}>Plan a route</button>
-      <button type="button" role="tab" aria-selected={assistantTab === "chat"} className={assistantTab === "chat" ? "tab-active flex-1" : "tab flex-1"} onClick={() => setAssistantTab("chat")}>Chat with assistant <span className="ml-1 text-[10px] opacity-75">NEXT</span></button>
-    </div>
-    {assistantTab === "route" ? <div>
+    <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-300">{view === "chat" ? "ChatJourney AI" : "Smart Explorer AI"}</p>
+    <h2 className="mt-2 text-2xl font-bold text-white">{view === "chat" ? "Tell us where you want to go" : "Explore routes between stations"}</h2>
+    <p className="mt-2 text-sm leading-6 text-slate-400">{view === "chat" ? "Describe your travel needs and ChatJourney AI will find suitable route options." : "Choose stations and a date to compare direct and connecting routes by time, transfer wait, and connection risk."}</p>
+    {view === "route" ? <div>
     <form onSubmit={(event) => void search(event)}>
     <div className="mt-6 grid gap-4 sm:grid-cols-2">
       <Field label="Starting station" value={origin} onChange={setOrigin} placeholder="Search city or station name" />
       <Field label="Destination" value={destination} onChange={setDestination} placeholder="Search city or station name" />
       <DatePicker value={travelDate} onChange={setTravelDate} />
-      <label className="block text-xs font-bold uppercase tracking-wide text-slate-400">What matters most?
-        <select value={priority} onChange={(event) => setPriority(event.target.value)} className="input mt-2 w-full normal-case tracking-normal">
-          <option value="balanced">Balanced: time, cost, comfort, and safety</option>
-          <option value="fastest">Shortest travel time</option>
-          <option value="budget" disabled>Lower estimated fare (fare data unavailable)</option>
-          <option value="comfortable">Fewer transfers and longer connections</option>
-          <option value="safest">Lower risk of missing a connection</option>
-        </select>
-      </label>
     </div>
     <button type="submit" className="button mt-5 w-full sm:w-auto" disabled={!origin.trim() || !destination.trim() || !travelDate || loading}>{loading ? "Searching trains…" : "Find recommended journeys"}</button>
     </form>
@@ -537,7 +537,7 @@ function ManualPlanner(props: { date: string; setDate: (value: string) => void; 
   return <section className="rounded-[2rem] border border-slate-800 bg-gradient-to-b from-[#102034] to-[#0c1828] p-5 shadow-xl sm:p-6">
     <div className="flex items-start justify-between gap-3">
       <SectionHeading eyebrow={props.editingIndex === null ? "Add a train" : "Edit a train"} title={props.derivedBoarding ? `Continue from ${props.derivedBoarding.name}` : "Start your route"} description={props.derivedBoarding ? "Your next boarding station is locked to the previous train's destination." : "Choose your first boarding station, destination, and date."} />
-      <button type="button" className="button-secondary shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button>
+      <button type="button" className="button-danger shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button>
     </div>
     <form onSubmit={props.onFind} className="mt-6 space-y-4">
       {props.rebuildingRoute && <p className="rounded-xl border border-amber-300/20 bg-amber-300/5 px-3 py-2 text-xs leading-5 text-amber-100">You changed a middle train. Choose a train from this new destination to the next planned station; later trains will be rebuilt one at a time.</p>}
@@ -551,7 +551,7 @@ function ManualPlanner(props: { date: string; setDate: (value: string) => void; 
 
 function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loading: string; plan: JourneyPlan; onImport: (event: FormEvent) => void; onDelete: (index: number) => void; onStartOver: () => void }) {
   return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6">
-    <div className="flex items-start justify-between gap-3"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked train. The route view will place connections and fallback options between them." /><button type="button" className="button-secondary shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button></div>
+    <div className="flex items-start justify-between gap-3"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked train. The route view will place connections and fallback options between them." /><button type="button" className="button-danger shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button></div>
     <form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add booked train"}</button></form>
     <div className="mt-5 rounded-xl border border-amber-400/15 bg-amber-400/5 p-3 text-xs leading-5 text-slate-400">PNR availability depends on your railway data provider plan. Imported trains remain visible even when live timing data is unavailable.</div>
     {props.plan.legs.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><p className="text-sm font-bold text-white">Imported in this plan</p><div className="mt-3 space-y-2">{props.plan.legs.map((leg, index) => <div key={leg.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{leg.trainNumber} · {leg.trainName}</p><p className="mt-1 text-xs text-slate-500">{leg.source.code} → {leg.destination.code}</p></div><button className="button-danger" onClick={() => props.onDelete(index)}>Remove</button></div>)}</div></div>}
@@ -560,10 +560,10 @@ function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loadi
 
 function TrainOption({ train, risk, suggestionRank, onSelect }: { train: TrainSummary; risk: ConnectionRisk | null; suggestionRank: number | null; onSelect: () => void }) {
   const suggested = suggestionRank !== null;
-  return <button onClick={onSelect} className={`w-full rounded-2xl border p-4 text-left transition ${suggested ? "border-cyan-200/90 bg-gradient-to-r from-cyan-300/15 via-sky-300/10 to-cyan-200/5 shadow-[0_0_24px_rgba(34,211,238,0.12)] ring-1 ring-cyan-200/20 hover:shadow-[0_0_30px_rgba(34,211,238,0.2)]" : "border-slate-700 bg-slate-950/35 hover:border-slate-500"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-300">· {train.name}</span></p>{suggested && <span className="badge border border-cyan-100/30 bg-cyan-100 text-slate-950 shadow-[0_0_14px_rgba(103,232,249,0.25)]">Suggested #{suggestionRank}</span>}</div><p className="mt-2 text-sm text-slate-200">{train.from.departure ?? "—"} <span className="px-1 text-cyan-300">→</span> {train.to.arrival ?? "—"}</p><p className="mt-1 text-xs text-slate-400">{train.type || "Train service"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p>{risk && <p className={`mt-3 text-xs font-bold uppercase tracking-wide ${riskColor(risk.level)}`}>{risk.level} · {risk.remainingBufferMinutes ?? "—"} min usable buffer</p>}</div><span className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-100">Select</span></div></button>;
+  return <button onClick={onSelect} className={`w-full rounded-2xl border p-4 text-left transition ${suggested ? "border-cyan-200/90 bg-gradient-to-r from-cyan-300/15 via-sky-300/10 to-cyan-200/5 shadow-[0_0_24px_rgba(34,211,238,0.12)] ring-1 ring-cyan-200/20 hover:shadow-[0_0_30px_rgba(34,211,238,0.2)]" : "border-slate-700 bg-slate-950/35 hover:border-slate-500"}`}><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="font-bold text-white">{train.number} <span className="font-medium text-slate-300">· {train.name}</span></p>{suggested && <span className="badge border border-cyan-100/30 bg-cyan-100 text-slate-950 shadow-[0_0_14px_rgba(103,232,249,0.25)]">Suggested #{suggestionRank}</span>}</div><p className="mt-2 text-sm text-slate-200">{train.from.departure ?? "—"} <span className="px-1 text-cyan-300">→</span> {train.to.arrival ?? "—"}</p><p className="mt-1 text-xs text-slate-400">{train.type || "Train service"} · {train.durationMinutes ? formatDuration(train.durationMinutes) : "Duration unavailable"}</p>{risk && <p className={`mt-3 text-xs font-bold uppercase tracking-wide ${riskColor(risk.level)}`}>{risk.level} · {risk.remainingBufferMinutes == null ? "Unavailable" : formatDuration(risk.remainingBufferMinutes)} usable buffer</p>}</div><span className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-100">Select</span></div></button>;
 }
 
-function EmptyJourney() { return <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/20 px-6 text-center"><div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-300/10 text-2xl text-cyan-300">↕</div><h3 className="mt-5 text-lg font-bold text-white">Your route is waiting</h3><p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">Search for your first train or import a booked train. Each connection will appear here as a simple vertical journey.</p></div>; }
+function EmptyJourney() { return <div className="flex min-h-[420px] flex-col items-center justify-center rounded-2xl border border-dashed border-slate-700/80 bg-slate-950/20 px-6 text-center"><div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-cyan-300/20 bg-cyan-300/10 text-cyan-300"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className="h-8 w-8"><path d="M4 19.5h16M6.5 16.5l4-4 3 2.5 4-5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" /><circle cx="17.5" cy="10" r="1.5" fill="currentColor" /></svg></div><h3 className="mt-5 text-lg font-bold text-white">Ready to plan a journey?</h3><p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">Build your route, ask an AI assistant, or import a booked train. Your trains and transfers will appear here.</p></div>; }
 function SectionHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) { return <div><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">{eyebrow}</p><h2 className="mt-2 text-2xl font-bold tracking-tight text-white">{title}</h2><p className="mt-2 text-sm leading-6 text-slate-400">{description}</p></div>; }
 function EmailMonitoringCard({ preferences, onChange, onSave, saving, message }: { preferences: TripMonitoringPreferences; onChange: (preferences: TripMonitoringPreferences) => void; onSave: () => void; saving: boolean; message: string }) {
   const update = (changes: Partial<TripMonitoringPreferences>) => onChange({ ...preferences, ...changes });
@@ -681,5 +681,5 @@ function formatLegDate(journeyDate: string, day: number | null) {
 
 function TimeDetail({ label, value, date, code }: { label: string; value: string | null; date: string; code: string }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p>{date && <p className="mt-0.5 text-xs text-slate-400">{date}</p>}<p className="mt-0.5 text-xs text-slate-500">{code}</p></div>; }
 function stationSummary(station: Station) { return `${station.name || station.code} (${station.code})`; }
-function formatDuration(minutes: number) { const hours = Math.floor(minutes / 60); const remaining = minutes % 60; return hours ? `${hours}h ${remaining ? `${remaining}m` : ""}`.trim() : `${remaining}m`; }
+function formatDuration(minutes: number) { const sign = minutes < 0 ? "−" : ""; const absoluteMinutes = Math.abs(minutes); const hours = Math.floor(absoluteMinutes / 60); const remaining = absoluteMinutes % 60; return `${sign}${hours}h ${remaining}m`; }
 function riskColor(level: ConnectionRisk["level"]) { return level === "safe" ? "text-emerald-300" : level === "watch" ? "text-amber-300" : level === "at-risk" ? "text-rose-300" : "text-slate-400"; }

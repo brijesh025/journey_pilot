@@ -21,23 +21,29 @@ export function timeLeft(risk: ConnectionRisk): number | null {
 
 export type DelaySource = LegLive["source"] | "simulation";
 
+function durationLabel(minutes: number): string {
+  const sign = minutes < 0 ? "−" : "";
+  const absoluteMinutes = Math.abs(minutes);
+  return `${sign}${Math.floor(absoluteMinutes / 60)}h ${absoluteMinutes % 60}m`;
+}
+
 /** One or two plain sentences saying why a connection is, or is not, risky. */
 export function explainVerdict(risk: ConnectionRisk, trainNumber: string, source: DelaySource, thresholds: RiskThresholds = defaultRiskThresholds): string {
   const left = timeLeft(risk);
   // Missing times, service notices and a next leg on the wrong date already have their own explanation.
   if (verdictOf(risk) === "unconfirmed" || left === null || (risk.scheduledBufferMinutes ?? 0) <= 0) return risk.explanation;
 
-  const late = risk.delayMinutes > 0 ? `${risk.delayMinutes} min late` : "on time";
+  const late = risk.delayMinutes > 0 ? `${durationLabel(risk.delayMinutes)} late` : "on time";
   const start = source === "simulation" ? `If ${trainNumber} arrives ${late}` : source === "live" ? `${trainNumber} is expected ${late}` : `By the timetable, with ${trainNumber} on time`;
   const join = source === "live" ? ". " : ", ";
   const say = (text: string) => `${start}${join}${source === "live" ? text[0].toUpperCase() + text.slice(1) : text}`;
   const { defaultTransferMinutes: transfer, minimumSafeBufferMinutes: buffer } = thresholds;
 
-  if (left < 0) return say(`the next train leaves ${-left} min before you arrive.`);
+  if (left < 0) return say(`the next train leaves ${durationLabel(-left)} before you arrive.`);
   if (left === 0) return say("the next train leaves just as you arrive.");
-  if (left < transfer) return say(`only ${left} min are left, less than the ${transfer} min we allow for changing trains.`);
-  if (left < transfer + buffer) return say(`${left} min are left. After ${transfer} min for changing trains, only ${left - transfer} min remain for extra delay, and we look for at least ${buffer}.`);
-  return say(`${left} min are left. That covers ${transfer} min for changing trains and at least ${buffer} min for extra delay.`);
+  if (left < transfer) return say(`only ${durationLabel(left)} are left, less than the ${durationLabel(transfer)} we allow for changing trains.`);
+  if (left < transfer + buffer) return say(`${durationLabel(left)} are left. After ${durationLabel(transfer)} for changing trains, only ${durationLabel(left - transfer)} remain for extra delay, and we look for at least ${durationLabel(buffer)}.`);
+  return say(`${durationLabel(left)} are left. That covers ${durationLabel(transfer)} for changing trains and at least ${durationLabel(buffer)} for extra delay.`);
 }
 
 /**
@@ -50,6 +56,6 @@ const HELD_WITHIN_PERCENT: Record<number, number> = { 15: 69, 20: 75, 30: 82, 45
 export function bufferEvidence(thresholds: RiskThresholds = defaultRiskThresholds): string {
   const buffer = thresholds.minimumSafeBufferMinutes;
   const percent = HELD_WITHIN_PERCENT[buffer];
-  if (percent === undefined) return `The ${buffer} min buffer is our own choice and has not been checked against past data.`;
-  return `Preliminary evidence: in 57 days of past train records, about ${percent}% of delays known 2 hours before arrival grew by no more than ${buffer} min. This is a past average, not a guarantee or your chance of catching this train.`;
+  if (percent === undefined) return `The ${durationLabel(buffer)} buffer is our own choice and has not been checked against past data.`;
+  return `Preliminary evidence: in 57 days of past train records, about ${percent}% of delays known 2 hours before arrival grew by no more than ${durationLabel(buffer)}. This is a past average, not a guarantee or your chance of catching this train.`;
 }

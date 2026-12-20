@@ -70,8 +70,8 @@ test("the risk limit moves with the platforms and keeps the 30 min buffer", () =
 
 test("the reason names the platforms only when they were used", () => {
   const far = estimateTransfer("BPL", "1", "6").minutes;
-  assert.match(explainVerdict(riskWith("1", "6", 50), "12626", "live"), new RegExp(`After ${far} min for changing from Platform 1 to Platform 6`));
-  assert.match(explainVerdict(riskWith("1", "1", 0), "12626", "live"), /5 min for changing trains on Platform 1/);
+  assert.match(explainVerdict(riskWith("1", "6", 50), "12626", "live"), new RegExp(`After 0h ${far}m for changing from Platform 1 to Platform 6`));
+  assert.match(explainVerdict(riskWith("1", "1", 0), "12626", "live"), /0h 5m for changing trains on Platform 1/);
   assert.doesNotMatch(explainVerdict(riskWith("1", null, 50), "12626", "live"), /Platform/);
 });
 

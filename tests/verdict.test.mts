@@ -55,13 +55,13 @@ test("a gap of exactly 42 min with no delay is not risky", () => {
 
 test("the reason matches the situation", () => {
   const say = (delay: number, source: "live" | "timetable" | "simulation" = "live") => explainVerdict(calculateLiveConnectionRisks(bhopal(), {}, { a: delay })[0], "12626", source);
-  assert.equal(say(48), "12626 is expected 48 min late. 42 min are left. That covers 12 min for changing trains and at least 30 min for extra delay.");
-  assert.equal(say(70), "12626 is expected 70 min late. 20 min are left. After 12 min for changing trains, only 8 min remain for extra delay, and we look for at least 30.");
-  assert.equal(say(79), "12626 is expected 79 min late. Only 11 min are left, less than the 12 min we allow for changing trains.");
-  assert.equal(say(90), "12626 is expected 90 min late. The next train leaves just as you arrive.");
-  assert.equal(say(165), "12626 is expected 165 min late. The next train leaves 75 min before you arrive.");
-  assert.match(say(0, "timetable"), /^By the timetable, with 12626 on time, 90 min are left/);
-  assert.match(say(165, "simulation"), /^If 12626 arrives 165 min late, the next train leaves 75 min before/);
+  assert.equal(say(48), "12626 is expected 0h 48m late. 0h 42m are left. That covers 0h 12m for changing trains and at least 0h 30m for extra delay.");
+  assert.equal(say(70), "12626 is expected 1h 10m late. 0h 20m are left. After 0h 12m for changing trains, only 0h 8m remain for extra delay, and we look for at least 0h 30m.");
+  assert.equal(say(79), "12626 is expected 1h 19m late. Only 0h 11m are left, less than the 0h 12m we allow for changing trains.");
+  assert.equal(say(90), "12626 is expected 1h 30m late. The next train leaves just as you arrive.");
+  assert.equal(say(165), "12626 is expected 2h 45m late. The next train leaves 1h 15m before you arrive.");
+  assert.match(say(0, "timetable"), /^By the timetable, with 12626 on time, 1h 30m are left/);
+  assert.match(say(165, "simulation"), /^If 12626 arrives 2h 45m late, the next train leaves 1h 15m before/);
 });
 
 test("missing times and service notices cannot be confirmed", () => {
@@ -81,6 +81,6 @@ test("suggestions leave out risky trains and list the earliest to arrive first",
 });
 
 test("past data is described as preliminary and only for buffers that were measured", () => {
-  assert.match(bufferEvidence(), /^Preliminary evidence: .*about 82%.*no more than 30 min.*not a guarantee/);
+  assert.match(bufferEvidence(), /^Preliminary evidence: .*about 82%.*no more than 0h 30m.*not a guarantee/);
   assert.match(bufferEvidence({ ...defaultRiskThresholds, minimumSafeBufferMinutes: 25 }), /has not been checked/);
 });

@@ -45,5 +45,38 @@ html[data-theme="light"] .bg-\[\#101d2e\],
 html[data-theme="light"] .bg-\[\#10283e\] { background-color: #ffffff; }
 html[data-theme="light"] :is(.from-\[\#102034\], .from-\[\#102237\], .from-\[\#102438\], .from-\[\#10283e\]) { background-image: linear-gradient(to bottom right, #e3f3f8, #f8fafc 60%); }
 
+html[data-theme="light"] .saved-journey-card {
+  background: linear-gradient(135deg, #ffffff, #f4f8fc);
+  border-color: #cbd5e1;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 0.06);
+}
+html[data-theme="light"] .saved-journey-card:hover {
+  border-color: #67a7bb;
+  box-shadow: 0 10px 24px rgb(14 116 144 / 0.12);
+}
+html[data-theme="light"] .saved-journey-meta > span {
+  background-color: #e9f0f6;
+  color: #475569;
+}
+html[data-theme="light"] .saved-journey-meta > span.text-emerald-300 {
+  background-color: #dcfce7;
+  color: #047857;
+}
+
+html[data-theme="light"] .connection-alternatives-button {
+  border-color: #60a5fa;
+  background-color: #dbeafe;
+  color: #1e40af;
+}
+html[data-theme="light"] .connection-alternatives-button:hover {
+  border-color: #3b82f6;
+  background-color: #bfdbfe;
+  color: #1e3a8a;
+}
+html[data-theme="light"] .connection-alternatives-button:disabled {
+  opacity: 1;
+  color: #1e40af;
+}
+
 /* Keep the area behind dialogs dim, as in the dark theme. */
 html[data-theme="light"] .fixed.inset-0 { background-color: rgb(15 23 42 / 0.5); }

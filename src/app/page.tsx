@@ -1,13 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import Image from "next/image";
+import Link from "next/link";
 import { fetchAuthSession } from "aws-amplify/auth";
 import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Station, TrainSummary } from "@/lib/journey/types";
-import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
-import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
+import { checkOptions, optionSearchDate, reaches, type LegOption } from "@/lib/journey/alternatives";
+import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg, swapLegs } from "@/lib/journey/plan";
 import { calculateLiveConnectionRisks, effectiveDelay, timetable, type LegLive } from "@/lib/journey/live";
-import { useTransfers } from "@/lib/platforms/use-transfers";
+import { usePlatforms, type LegPlatforms } from "@/lib/platforms/use-transfers";
 import { arrivalDate, calculateCandidateRisk, defaultRiskThresholds } from "@/lib/journey/risk";
 import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
 import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
@@ -15,10 +16,12 @@ import { defaultTripMonitoringPreferences, type TripMonitoringPreferences } from
 import { normalizeRoutePlans, type PlannedOption } from "@/lib/journey/planner";
 import AuthGate, { useAuth } from "@/components/AuthGate";
 import { ConnectionBlock } from "@/components/ConnectionCard";
+import { TrainOptions, type OptionsReason, type OptionsState } from "@/components/TrainOptions";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 type ApiError = { error?: { message?: string } };
-type AlternativeState = { loading: boolean; loaded: boolean; error: string; options: AlternativeTrain[]; date?: string };
+/** What is being built on one tab, kept while the user is on the other one. */
+type WorkspaceDraft = { plan: JourneyPlan; monitoring: TripMonitoringPreferences; from: string; to: string; date: string; editingIndex: number | null; rebuildTargets: Station[]; isRebuildingRoute: boolean };
 type SavedTrip = { plan: JourneyPlan; updatedAt: string; monitoring?: TripMonitoringPreferences };
 
 const REFRESH_FAILED = " The refresh failed, so this is the last report received.";
@@ -65,7 +68,8 @@ function JourneyPlanner() {
   const [rebuildTargets, setRebuildTargets] = useState<Station[]>([]);
   const [isRebuildingRoute, setIsRebuildingRoute] = useState(false);
   const [pnr, setPnr] = useState("");
-  const [alternativeStates, setAlternativeStates] = useState<Record<string, AlternativeState>>({});
+  const [optionStates, setOptionStates] = useState<Record<string, OptionsState>>({});
+  const [optionsOpen, setOptionsOpen] = useState<Record<string, boolean>>({});
   const [savedTrips, setSavedTrips] = useState<SavedTrip[]>([]);
   const [tripMessage, setTripMessage] = useState("");
   const [tripLoading, setTripLoading] = useState(false);
@@ -74,8 +78,9 @@ function JourneyPlanner() {
   const [monitoringMessage, setMonitoringMessage] = useState("");
   const cloudReady = useRef(false);
   const firstPlanLoad = useRef(false);
-  const requestedAlternatives = useRef(new Set<string>());
+  const requestedOptions = useRef(new Set<string>());
   const requestedLive = useRef(new Set<string>());
+  const drafts = useRef<Partial<Record<JourneyPlan["mode"], WorkspaceDraft>>>({});
   const [live, setLive] = useState<Record<string, LegLive>>({});
   const [liveLoading, setLiveLoading] = useState<Record<string, boolean>>({});
   // What-if delays are for exploring only: they are never saved with the journey.
@@ -85,6 +90,7 @@ function JourneyPlanner() {
     try {
       const savedTab = localStorage.getItem(WORKSPACE_TAB_KEY);
       if (savedTab === "manual" || savedTab === "pnr") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- browser storage can only be read after hydration
         setMode(savedTab);
         setAssistantOpen(false);
       } else if (savedTab === "smart-explorer") {
@@ -100,7 +106,9 @@ function JourneyPlanner() {
   useEffect(() => {
     let cancelled = false;
     cloudReady.current = false;
+    drafts.current = {};
     if (status !== "authenticated") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- signing out clears the account's journeys
       setSavedTrips([]);
       return;
     }
@@ -148,6 +156,7 @@ function JourneyPlanner() {
   useEffect(() => {
     if (!date) {
       // The current date is assigned after hydration so Next.js can prerender the client page.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- today is only known in the browser
       setDate(todayLocal());
     }
   }, [date]);
@@ -156,7 +165,7 @@ function JourneyPlanner() {
   const editingBoarding = editingIndex === null || editingIndex === 0 ? null : plan.legs[editingIndex - 1]?.destination ?? null;
   const formBoarding = editingIndex === null ? derivedBoarding : editingBoarding;
   const sourceCode = formBoarding?.code ?? from;
-  const transfers = useTransfers(plan, live);
+  const { platforms, transfers } = usePlatforms(plan, live);
   const reviewRisks = useMemo(() => calculateLiveConnectionRisks(plan, live, {}, transfers), [plan, live, transfers]);
   // The card always shows the real risk. What-if delays are worked out inside the card's simulator.
   const shownRisks = reviewRisks;
@@ -195,37 +204,85 @@ function JourneyPlanner() {
   // Only trains with a connection after them affect the risk, so the last leg never uses up a live lookup.
   useEffect(() => { plan.legs.slice(0, -1).forEach((leg) => { void loadLive(leg); }); }, [loadLive, plan]);
 
-  const loadAlternatives = useCallback(async (risk: ConnectionRisk, force = false) => {
-    const key = connectionKey(risk);
-    if (!force && requestedAlternatives.current.has(key)) return;
-    requestedAlternatives.current.add(key);
-    const search = getAlternativeSearch(plan, risk);
-    if (!search) {
-      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: "The route, date, or interchange details are unavailable for an alternative search.", options: [] } }));
-      return;
-    }
+  // A train with a service notice needs replacing itself. With a risky connection it is the next train that does.
+  const optionReasons = useMemo(() => plan.legs.map((leg, index): OptionsReason => {
+    if (live[leg.id]?.source === "disrupted") return "disrupted";
+    const arriving = reviewRisks[index - 1]?.level;
+    return arriving === "at-risk" || arriving === "watch" ? "risky" : null;
+  }), [live, plan, reviewRisks]);
 
-    setAlternativeStates((current) => ({ ...current, [key]: { loading: true, loaded: false, error: "", options: current[key]?.options ?? [] } }));
+  const loadOptions = useCallback(async (index: number, force = false) => {
+    const leg = plan.legs[index], previous = plan.legs[index - 1], next = plan.legs[index + 1];
+    if (!leg) return;
+    const previousDelay = previous ? effectiveDelay(previous.id, live, {}) : 0;
+    const searchDate = optionSearchDate(plan, index, previousDelay);
+    const disrupted = live[leg.id]?.source === "disrupted";
+    const key = `${leg.id}|${searchDate}|${disrupted}`;
+    if (!force && requestedOptions.current.has(key)) return;
+    requestedOptions.current.add(key);
+    const finish = (result: Partial<OptionsState>) => setOptionStates((current) => ({ ...current, [leg.id]: { loading: false, loaded: true, error: "", options: [], trains: [], date: searchDate, ...result } }));
+    finish({ loading: true, loaded: false });
+
+    let trains: TrainSummary[] = [], options: LegOption[] = [], searchError = "";
     try {
-      const body = await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?from=${encodeURIComponent(search.from)}&to=${encodeURIComponent(search.to)}&date=${encodeURIComponent(search.date)}`));
-      const nextLeg = plan.legs.find((leg) => leg.id === risk.toLegId);
-      const previousLeg = plan.legs.find((leg) => leg.id === risk.fromLegId) ?? null;
-      const options = nextLeg ? body.data.filter((train) => search.date !== nextLeg.journeyDate || !isSameService(train, nextLeg)).map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, defaultRiskThresholds, search.date) })) : [];
-      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: options.length ? "" : "No different service was found for this connection.", options, date: search.date } }));
-    } catch (alternativeError) {
-      setAlternativeStates((current) => ({ ...current, [key]: { loading: false, loaded: true, error: alternativeError instanceof Error ? alternativeError.message : "Alternative search failed.", options: [] } }));
+      const query = new URLSearchParams({ from: leg.source.code, to: leg.destination.code, date: searchDate });
+      trains = (await readJson<{ data: TrainSummary[] }>(await fetch(`/api/trains?${query}`))).data.filter((train) => searchDate !== leg.journeyDate || train.number !== leg.trainNumber);
+      options = trains.map((train) => ({ legs: [legFromTrain(train, searchDate)], replaces: 1 }));
+    } catch (trainError) { searchError = trainError instanceof Error ? trainError.message : "The search for other trains failed."; }
+
+    if (!checkOptions(options, plan, index, previousDelay).some((option) => option.fits)) {
+      // No single train works, so look for a route with changes. Past a disrupted train, the change station can differ too.
+      const replaces = disrupted && next ? 2 : 1;
+      try {
+        const response = await fetch("/api/journeys/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: leg.source.code, to: plan.legs[index + replaces - 1].destination.code, date: searchDate, maxTransfers: 2, minTransferMinutes: 60 }) });
+        const result = await readJson<{ data: unknown }>(response);
+        const routes = normalizeRoutePlans(result.data).filter((route) => replaces > 1 || route.plan.legs.length > 1);
+        options = [...options, ...routes.map((route) => ({ legs: route.plan.legs.map((routeLeg) => ({ ...routeLeg, id: globalThis.crypto.randomUUID() })), replaces }))];
+        searchError = "";
+      } catch { /* keep the trains found above, or the first error */ }
     }
-  }, [plan]);
+    finish({ trains, options, error: searchError });
+  }, [live, plan]);
 
   // Uses live risks, not what-if ones, so moving the slider never triggers train searches.
   useEffect(() => {
-    reviewRisks.filter((risk) => risk.level !== "safe").forEach((risk) => { void loadAlternatives(risk); });
-  }, [loadAlternatives, reviewRisks]);
+    optionReasons.forEach((reason, index) => { if (reason) void loadOptions(index); });
+  }, [loadOptions, optionReasons]);
+
+  function toggleOptions(index: number) {
+    const { id } = plan.legs[index];
+    const open = !(optionsOpen[id] ?? optionReasons[index] !== null);
+    setOptionsOpen((current) => ({ ...current, [id]: open }));
+    if (open) void loadOptions(index);
+  }
+
+  function applyOption(index: number, option: LegOption) {
+    const updated = swapLegs(plan, index, option.replaces, option.legs);
+    setPlan(updated);
+    // The form adds a train after the last one, so it follows a new arrival date.
+    if (index + option.replaces === plan.legs.length) { setTrains([]); setDate(arrivalDate(updated.legs[updated.legs.length - 1]) ?? date); }
+  }
+
+  function trainOptionsFor(index: number) {
+    const leg = plan.legs[index], previous = plan.legs[index - 1], state = optionStates[leg.id];
+    const options = state?.loaded ? checkOptions(state.options, plan, index, previous ? effectiveDelay(previous.id, live, {}) : 0) : [];
+    return <TrainOptions leg={leg} state={state} options={options} planned={(option) => reaches(plan.legs[index + option.replaces - 1])} reason={optionReasons[index]} open={optionsOpen[leg.id] ?? optionReasons[index] !== null} onToggle={() => toggleOptions(index)} onUse={(option) => applyOption(index, option)} onRetry={() => { void loadOptions(index, true); }} />;
+  }
+
+  function resetRouteForm() {
+    setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setError("");
+  }
 
   function chooseMode(nextMode: JourneyPlan["mode"]) {
     setAssistantOpen(false);
     rememberWorkspaceTab(nextMode);
-    setMode(nextMode); setPlan(createJourneyPlan(nextMode)); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setError("");
+    if (nextMode === mode) return;
+    drafts.current[mode] = { plan, monitoring, from, to, date, editingIndex, rebuildTargets, isRebuildingRoute };
+    const draft = drafts.current[nextMode];
+    delete drafts.current[nextMode];
+    resetRouteForm();
+    setMode(nextMode); setPlan(draft?.plan ?? createJourneyPlan(nextMode)); setMonitoring(draft?.monitoring ?? defaultTripMonitoringPreferences); setMonitoringMessage("");
+    if (draft) { setFrom(draft.from); setTo(draft.to); setDate(draft.date); setEditingIndex(draft.editingIndex); setRebuildTargets(draft.rebuildTargets); setIsRebuildingRoute(draft.isRebuildingRoute); }
   }
 
   async function findNextTrains(event: FormEvent) {
@@ -246,11 +303,11 @@ function JourneyPlanner() {
     // The next train can only leave once this one has arrived, which may be a later day.
     setDate(arrivalDate(leg) ?? date);
     setEditingIndex(null); setTrains([]); setFrom("");
+    // Stay in rebuild mode until the last train is chosen, so an incomplete route is never saved.
     if (rebuildTargets.length) {
       const [nextTarget, ...remaining] = rebuildTargets;
       setRebuildTargets(remaining);
       setTo(nextTarget.code);
-      if (editingIndex === null && remaining.length === 0) setIsRebuildingRoute(false);
     } else {
       setRebuildTargets([]);
       setTo("");
@@ -268,7 +325,7 @@ function JourneyPlanner() {
 
   function deleteLeg(index: number) {
     setPlan((current) => removeLeg(current, index));
-    if (editingIndex === index) setEditingIndex(null);
+    if (editingIndex !== null || isRebuildingRoute) resetRouteForm();
   }
 
   async function importPnr(event: FormEvent) {
@@ -277,20 +334,22 @@ function JourneyPlanner() {
     setError(""); setLoading("pnr");
     try {
       const body = await readJson<{ data: ImportedJourney }>(await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) }));
-      setPlan((current) => addLeg(current, legFromImportedJourney(body.data))); setPnr("");
+      setPlan((current) => addLeg(current.legs.length ? current : { ...current, mode: "pnr" }, legFromImportedJourney(body.data))); setPnr("");
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "PNR import failed"); }
     finally { setLoading(""); }
   }
 
   function startNewPlan() {
-    setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setEditingIndex(null); setRebuildTargets([]); setIsRebuildingRoute(false); setFrom(""); setTo(""); setDate(todayLocal()); setPnr(""); setError("");
+    resetRouteForm();
+    setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setDate(todayLocal()); setPnr("");
   }
 
   async function removeSavedTrip(tripId: string) {
     try {
       await readJson(await authenticatedFetch(`/api/trips?tripId=${encodeURIComponent(tripId)}`, { method: "DELETE" }));
       setSavedTrips((current) => current.filter((trip) => trip.plan.id !== tripId));
-      if (plan.id === tripId) { setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); }
+      for (const key of ["manual", "pnr"] as const) if (drafts.current[key]?.plan.id === tripId) delete drafts.current[key];
+      if (plan.id === tripId) { resetRouteForm(); setPlan(createJourneyPlan(mode)); setMonitoring(defaultTripMonitoringPreferences); }
       setTripMessage("Saved journey deleted.");
     } catch (deleteError) { setTripMessage(deleteError instanceof Error ? deleteError.message : "Could not delete journey."); }
   }
@@ -319,9 +378,9 @@ function JourneyPlanner() {
       <header className="relative isolate overflow-hidden rounded-2xl border border-cyan-400/15 bg-gradient-to-r from-[#10283e] to-[#0b1a2b] px-4 py-3 shadow-xl sm:px-6">
         <div className="pointer-events-none absolute -right-20 -top-24 -z-10 h-64 w-64 rounded-full bg-cyan-400/10 blur-3xl" />
         <nav aria-label="Main navigation" className="grid min-h-16 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_auto] items-center gap-y-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:grid-rows-1 sm:gap-y-0">
-          <a href="/" aria-label="JourneyPilot home" className="group inline-flex w-fit rounded-2xl outline-none transition-transform hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-cyan-300">
+          <Link href="/" aria-label="JourneyPilot home" className="group inline-flex w-fit rounded-2xl outline-none transition-transform hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-cyan-300">
             <Image src="/Travel Train Navigation Logo.png" alt="JourneyPilot" width={128} height={128} priority className="h-14 w-14 rounded-2xl object-cover shadow-lg shadow-cyan-950/25 sm:h-16 sm:w-16" />
-          </a>
+          </Link>
           <ThemeToggle />
           <div className="col-start-2 row-start-1 flex min-w-0 max-w-[min(62vw,28rem)] items-center justify-self-end gap-2 sm:col-start-3 sm:max-w-none">
             {status === "checking" ? <span aria-label="Loading account" className="h-9 w-24 animate-pulse rounded-full bg-slate-800/80" /> : status === "authenticated" ? <>
@@ -354,7 +413,7 @@ function JourneyPlanner() {
         </div>
         {!savedJourneysCollapsed && savedTrips.length > 0 && <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {savedTrips.map((trip) => <div key={trip.plan.id} className="saved-journey-card flex min-w-0 items-center gap-3 rounded-2xl border border-slate-700/80 bg-gradient-to-br from-slate-950/55 to-slate-900/30 p-3 transition hover:border-cyan-300/30">
-            <button className="flex min-w-0 flex-1 flex-col gap-2 rounded-xl p-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-cyan-300" onClick={() => { setAssistantOpen(false); rememberWorkspaceTab(trip.plan.mode); setPlan(trip.plan); setMode(trip.plan.mode); setMonitoring({ ...defaultTripMonitoringPreferences, ...trip.monitoring }); setMonitoringMessage(""); }}>
+            <button className="flex min-w-0 flex-1 flex-col gap-2 rounded-xl p-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-cyan-300" onClick={() => { resetRouteForm(); setAssistantOpen(false); rememberWorkspaceTab(trip.plan.mode); setPlan(trip.plan); setMode(trip.plan.mode); setMonitoring({ ...defaultTripMonitoringPreferences, ...trip.monitoring }); setMonitoringMessage(""); }}>
               <span className="break-words text-sm font-bold leading-5 text-slate-100">{trip.plan.legs[0]?.source.name || trip.plan.legs[0]?.source.code} <span className="px-1 text-cyan-300">&rarr;</span> {trip.plan.legs.at(-1)?.destination.name || trip.plan.legs.at(-1)?.destination.code}</span>
               <span className="saved-journey-meta flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                 <span className="rounded-full bg-slate-800/80 px-2 py-1">{trip.plan.legs.length} train{trip.plan.legs.length === 1 ? "" : "s"}</span>
@@ -379,36 +438,37 @@ function JourneyPlanner() {
       {status === "authenticated" && plan.legs.length > 0 && <EmailMonitoringCard preferences={monitoring} onChange={setMonitoring} onSave={() => void saveMonitoringPreferences()} saving={monitoringSaving} message={monitoringMessage} />}
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(380px,0.9fr)]">
-        <div className="order-2 lg:order-1">{assistantOpen && assistantOptions.length ? <AssistantRouteOptions options={assistantOptions} expandedId={expandedAssistantOption} onExpand={setExpandedAssistantOption} onClose={() => { setAssistantOptions([]); setExpandedAssistantOption(null); }} onChoose={(option) => { setPlan(option.plan); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setExpandedAssistantOption(null); }} /> : <JourneyTimeline plan={plan} risks={shownRisks} live={live} liveLoading={liveLoading} simulated={simulated} onClose={() => { setPlan(createJourneyPlan("manual")); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setTrains([]); setLive({}); setSimulated({}); }} onRefreshLive={(leg) => { void loadLive(leg, true); }} onSimulate={(legId, minutes) => setSimulated((current) => { const next = { ...current }; if (minutes === null) delete next[legId]; else next[legId] = minutes; return next; })} alternativeStates={alternativeStates} onShowAlternatives={(risk, force) => { void loadAlternatives(risk, force); }} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />}</div>
+        <div className="order-2 lg:order-1">{assistantOpen && assistantOptions.length ? <AssistantRouteOptions options={assistantOptions} expandedId={expandedAssistantOption} onExpand={setExpandedAssistantOption} onClose={() => { setAssistantOptions([]); setExpandedAssistantOption(null); }} onChoose={(option) => { resetRouteForm(); setMonitoring({ ...defaultTripMonitoringPreferences, ...savedTrips.find((trip) => trip.plan.id === option.plan.id)?.monitoring }); setMonitoringMessage(""); setPlan(option.plan); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setExpandedAssistantOption(null); }} /> : <JourneyTimeline plan={plan} platforms={platforms} trainOptions={editingIndex === null && !isRebuildingRoute ? trainOptionsFor : undefined} optionStates={optionStates} onLoadOptions={(index, force) => { void loadOptions(index, force); }} risks={shownRisks} live={live} liveLoading={liveLoading} simulated={simulated} onClose={() => { resetRouteForm(); requestedLive.current.clear(); setPlan(createJourneyPlan("manual")); setMode("manual"); setAssistantOpen(false); rememberWorkspaceTab("manual"); setMonitoring(defaultTripMonitoringPreferences); setMonitoringMessage(""); setLive({}); setSimulated({}); }} onRefreshLive={(leg) => { void loadLive(leg, true); }} onSimulate={(legId, minutes) => setSimulated((current) => { const next = { ...current }; if (minutes === null) delete next[legId]; else next[legId] = minutes; return next; })} onEdit={mode === "manual" ? editLeg : undefined} onDelete={deleteLeg} />}</div>
         <div className="order-1 lg:order-2">{assistantOpen ? <AssistantPlanner view={assistantView} onOptions={(options) => { setAssistantOptions(options); setExpandedAssistantOption(null); }} /> : mode === "manual" ? <ManualPlanner date={date} setDate={setDate} from={from} setFrom={setFrom} to={to} setTo={setTo} sourceCode={sourceCode} derivedBoarding={formBoarding} editingIndex={editingIndex} rebuildingRoute={isRebuildingRoute} trains={recommendations.ordered} suggestedTrainNumbers={recommendations.suggestedTrainNumbers} loading={loading} onFind={findNextTrains} onSelect={selectTrain} onStartOver={startNewPlan} /> : <PnrPlanner pnr={pnr} setPnr={setPnr} loading={loading} plan={plan} onImport={importPnr} onDelete={deleteLeg} onStartOver={startNewPlan} />}</div>
       </div>
     </div>
   </main>;
 }
 
-function JourneyTimeline({ plan, risks, live, liveLoading, simulated, onClose, onRefreshLive, onSimulate, alternativeStates, onShowAlternatives, onEdit, onDelete }: { plan: JourneyPlan; risks: ConnectionRisk[]; live: Record<string, LegLive>; liveLoading: Record<string, boolean>; simulated: Record<string, number>; onClose: () => void; onRefreshLive: (leg: JourneyPlanLeg) => void; onSimulate: (legId: string, minutes: number | null) => void; alternativeStates: Record<string, AlternativeState>; onShowAlternatives: (risk: ConnectionRisk, force?: boolean) => void; onEdit?: (index: number) => void; onDelete: (index: number) => void }) {
+function JourneyTimeline({ plan, platforms, trainOptions, optionStates, onLoadOptions, risks, live, liveLoading, simulated, onClose, onRefreshLive, onSimulate, onEdit, onDelete }: { plan: JourneyPlan; platforms: Record<string, LegPlatforms>; trainOptions?: (index: number) => ReactNode; optionStates: Record<string, OptionsState>; onLoadOptions: (index: number, force?: boolean) => void; risks: ConnectionRisk[]; live: Record<string, LegLive>; liveLoading: Record<string, boolean>; simulated: Record<string, number>; onClose: () => void; onRefreshLive: (leg: JourneyPlanLeg) => void; onSimulate: (legId: string, minutes: number | null) => void; onEdit?: (index: number) => void; onDelete: (index: number) => void }) {
   const route = plan.legs.length ? plan.legs.map((leg) => stationSummary(leg.source)).concat(stationSummary(plan.legs.at(-1)!.destination)) : [];
-  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-7"><div className="flex flex-wrap items-end gap-4 border-b border-slate-800 pb-5"><div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">Your journey</p><h2 className="mt-2 break-words text-2xl font-bold">{plan.legs.length ? route.join("  →  ") : "No journey selected"}</h2></div>{plan.legs.length > 0 && <div className="ml-auto flex shrink-0 items-center gap-3"><span className="rounded-full bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-400">{plan.legs.length} {plan.legs.length === 1 ? "train" : "trains"} · {Math.max(0, plan.legs.length - 1)} {plan.legs.length === 2 ? "transfer" : "transfers"}</span><button type="button" className="button-danger px-3 py-2 text-xs" onClick={onClose} aria-label="Close current journey">Close journey</button></div>}</div>{plan.legs.length ? <div className="mt-7">{plan.legs.map((leg, index) => <div key={leg.id}><TimelineLeg leg={leg} index={index} total={plan.legs.length} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)} />{index < plan.legs.length - 1 && <ConnectionBlock fromLeg={leg} toLeg={plan.legs[index + 1]} risk={risks[index]} live={live[leg.id]} liveLoading={Boolean(liveLoading[leg.id])} simulatedDelay={simulated[leg.id]} onRefreshLive={() => onRefreshLive(leg)} onSimulate={(minutes) => onSimulate(leg.id, minutes)} alternativeState={risks[index] ? alternativeStates[connectionKey(risks[index])] : undefined} onShowAlternatives={() => risks[index] && onShowAlternatives(risks[index])} onRetryAlternatives={() => risks[index] && onShowAlternatives(risks[index], true)} />}</div>)}</div> : <EmptyJourney />}</section>;
+  return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-7"><div className="flex flex-wrap items-end gap-4 border-b border-slate-800 pb-5"><div className="min-w-0 flex-1"><p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-400">Your journey</p><h2 className="mt-2 break-words text-2xl font-bold">{plan.legs.length ? route.join("  →  ") : "No journey selected"}</h2></div>{plan.legs.length > 0 && <div className="ml-auto flex shrink-0 items-center gap-3"><span className="rounded-full bg-slate-950/60 px-3 py-2 text-xs font-semibold text-slate-400">{plan.legs.length} {plan.legs.length === 1 ? "train" : "trains"} · {Math.max(0, plan.legs.length - 1)} {plan.legs.length === 2 ? "transfer" : "transfers"}</span><button type="button" className="button-danger px-3 py-2 text-xs" onClick={onClose} aria-label="Close current journey">Close journey</button></div>}</div>{plan.legs.length ? <div className="mt-7">{plan.legs.map((leg, index) => <div key={leg.id}><TimelineLeg leg={leg} platforms={platforms[leg.id]} index={index} total={plan.legs.length} onEdit={onEdit ? () => onEdit(index) : undefined} onDelete={() => onDelete(index)}>{trainOptions?.(index)}</TimelineLeg>{index < plan.legs.length - 1 && <ConnectionBlock fromLeg={leg} toLeg={plan.legs[index + 1]} risk={risks[index]} live={live[leg.id]} liveLoading={Boolean(liveLoading[leg.id])} simulatedDelay={simulated[leg.id]} onRefreshLive={() => onRefreshLive(leg)} onSimulate={(minutes) => onSimulate(leg.id, minutes)} trains={optionStates[plan.legs[index + 1].id]} onShowTrains={() => onLoadOptions(index + 1)} onRetryTrains={() => onLoadOptions(index + 1, true)} />}</div>)}</div> : <EmptyJourney />}</section>;
 }
 
-function TimelineLeg({ leg, index, total, onEdit, onDelete, showActions = true }: { leg: JourneyPlanLeg; index: number; total: number; onEdit?: () => void; onDelete: () => void; showActions?: boolean }) {
-  return <div className="relative flex gap-4 sm:gap-5"><div className="flex w-8 shrink-0 flex-col items-center"><span className="timeline-dot bg-cyan-300 text-slate-950">{index + 1}</span><span className="w-px flex-1 bg-gradient-to-b from-cyan-300/50 to-slate-700" /></div><div className="min-w-0 flex-1 pb-5"><div className="mb-2 flex items-center gap-2"><span className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">{index === 0 ? "Start here" : `Train ${index + 1}`}</span><span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">{leg.mode === "pnr" ? "Booked" : "Planned"}</span></div><div className="rounded-2xl border border-slate-700/80 bg-slate-950/45 p-4 transition hover:border-cyan-400/40 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><p className="truncate text-lg font-bold text-white">{leg.trainNumber} <span className="font-medium text-slate-400">· {leg.trainName}</span></p><p className="mt-1 text-sm text-slate-400">{leg.source.name || leg.source.code} <span className="px-1 text-cyan-400">→</span> {leg.destination.name || leg.destination.code}</p></div>{showActions && <div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit station</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div>}</div><div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3"><TimeDetail label="Departs" value={leg.departure} date={formatLegDate(leg.journeyDate, leg.departureDay)} code={leg.source.code} platform={leg.departurePlatform} /><TimeDetail label="Arrives" value={leg.arrival} date={formatLegDate(leg.journeyDate, leg.arrivalDay)} code={leg.destination.code} platform={leg.arrivalPlatform} /><TimeDetail label="Travel time" value={leg.durationMinutes ? formatDuration(leg.durationMinutes) : "Unavailable"} date="" code={leg.journeyDate} /></div>{leg.bookingStatus && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-semibold text-emerald-300">Booking status: {leg.bookingStatus}</div>}</div>{index === total - 1 && <div className="mt-3 flex items-center gap-2 text-sm text-slate-400"><span className="h-2 w-2 rounded-full bg-emerald-300" />Final destination: <strong className="text-slate-200">{leg.destination.name || leg.destination.code}</strong></div>}</div></div>;
+function TimelineLeg({ leg, platforms, index, total, onEdit, onDelete, showActions = true, children }: { leg: JourneyPlanLeg; platforms?: LegPlatforms; index: number; total: number; onEdit?: () => void; onDelete: () => void; showActions?: boolean; children?: ReactNode }) {
+  return <div className="relative flex gap-4 sm:gap-5"><div className="flex w-8 shrink-0 flex-col items-center"><span className="timeline-dot bg-cyan-300 text-slate-950">{index + 1}</span><span className="w-px flex-1 bg-gradient-to-b from-cyan-300/50 to-slate-700" /></div><div className="min-w-0 flex-1 pb-5"><div className="mb-2 flex items-center gap-2"><span className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">{index === 0 ? "Start here" : `Train ${index + 1}`}</span><span className="rounded-full border border-slate-700 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-400">{leg.mode === "pnr" ? "Booked" : "Planned"}</span></div><div className="rounded-2xl border border-slate-700/80 bg-slate-950/45 p-4 transition hover:border-cyan-400/40 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-4"><div className="min-w-0"><p className="truncate text-lg font-bold text-white">{leg.trainNumber} <span className="font-medium text-slate-400">· {leg.trainName}</span></p><p className="mt-1 text-sm text-slate-400">{leg.source.name || leg.source.code} <span className="px-1 text-cyan-400">→</span> {leg.destination.name || leg.destination.code}</p></div>{showActions && <div className="flex gap-2">{onEdit && <button className="button-secondary" onClick={onEdit}>Edit station</button>}<button className="button-danger" onClick={onDelete}>Remove</button></div>}</div><div className="mt-5 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3"><TimeDetail label="Departs" value={leg.departure} date={formatLegDate(leg.journeyDate, leg.departureDay)} code={leg.source.code} platform={platforms?.departure} /><TimeDetail label="Arrives" value={leg.arrival} date={formatLegDate(leg.journeyDate, leg.arrivalDay)} code={leg.destination.code} platform={platforms?.arrival} /><TimeDetail label="Travel time" value={leg.durationMinutes ? formatDuration(leg.durationMinutes) : "Unavailable"} date="" code={leg.journeyDate} /></div>{leg.bookingStatus && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-semibold text-emerald-300">Booking status: {leg.bookingStatus}</div>}{children}</div>{index === total - 1 && <div className="mt-3 flex items-center gap-2 text-sm text-slate-400"><span className="h-2 w-2 rounded-full bg-emerald-300" />Final destination: <strong className="text-slate-200">{leg.destination.name || leg.destination.code}</strong></div>}</div></div>;
 }
+
+const noSubscription = () => () => {};
 
 function AssistantPlanner({ view, onOptions }: { view: "chat" | "route"; onOptions: (options: PlannedOption[]) => void }) {
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
-  const [travelDate, setTravelDate] = useState("");
+  const [pickedDate, setTravelDate] = useState("");
+  // Empty while prerendering, so the server and the browser never disagree about today.
+  const today = useSyncExternalStore(noSubscription, todayLocal, () => "");
+  const travelDate = pickedDate || today;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [chatInput, setChatInput] = useState("");
   const [chatMessages, setChatMessages] = useState<Array<{ role: "user" | "assistant"; content: string; options?: PlannedOption[] }>>([]);
   const [chatError, setChatError] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
-
-  useEffect(() => {
-    if (!travelDate) setTravelDate(todayLocal());
-  }, [travelDate]);
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -651,28 +711,29 @@ function Field({ label, value, onChange, placeholder, disabled = false }: { labe
   const [stationSearchState, setStationSearchState] = useState<"idle" | "loading" | "error">("idle");
   const [stationSearchError, setStationSearchError] = useState("");
   const [retrySearch, setRetrySearch] = useState(0);
-  const queryActive = useRef(false);
+  const [queryActive, setQueryActive] = useState(false);
 
   useEffect(() => {
     const query = value.trim();
-    if (disabled || query.length < 2 || !queryActive.current) { setStationSearchState("idle"); setStationSearchError(""); return; }
+    if (disabled || query.length < 2 || !queryActive) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setStationSearchState("loading"); setStationSearchError("");
       try {
-        setMatches(await lokoStationSearch.findStations(query, controller.signal));
+        const stations = await lokoStationSearch.findStations(query, controller.signal);
+        if (controller.signal.aborted) return;
+        setMatches(stations);
         setStationSearchState("idle");
-        if (queryActive.current) setOpen(true);
       } catch (error) {
         if (controller.signal.aborted) return;
         setMatches([]); setStationSearchState("error"); setStationSearchError(error instanceof Error ? error.message : "Station search is temporarily unavailable.");
       }
     }, 400);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [disabled, retrySearch, value]);
+  }, [disabled, queryActive, retrySearch, value]);
 
   const visibleMatches = disabled || value.trim().length < 2 ? [] : matches;
-  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => { if (queryActive.current) setOpen(visibleMatches.length > 0 || stationSearchState !== "idle"); }} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { queryActive.current = true; onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && queryActive.current && value.trim().length >= 2 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-40 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl">{stationSearchState === "loading" && <p className="px-3 py-4 text-sm text-slate-400">Searching stations…</p>}{stationSearchState === "error" && <div className="flex items-center justify-between gap-3 px-3 py-3 text-xs text-rose-200"><span>{stationSearchError}</span><button type="button" className="shrink-0 font-bold text-cyan-300" onMouseDown={(event) => event.preventDefault()} onClick={() => setRetrySearch((count) => count + 1)}>Retry</button></div>}{stationSearchState === "idle" && visibleMatches.length === 0 && <p className="px-3 py-4 text-sm text-slate-400">No matching stations found.</p>}{stationSearchState === "idle" && visibleMatches.length > 0 && <><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { queryActive.current = false; onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name || station.code}</strong><small>{station.city ? `${station.city} · Railway station` : "Railway station"}</small></span><span aria-hidden="true" className="text-slate-500">›</span></button>)}</>}</div>}</div>;
+  return <div className="relative"><label className="label">{label}</label><div className="relative"><input value={value} onFocus={() => { if (queryActive) setOpen(visibleMatches.length > 0 || stationSearchState !== "idle"); }} onBlur={() => window.setTimeout(() => setOpen(false), 150)} onChange={(event) => { setQueryActive(true); onChange(event.target.value); setOpen(true); }} placeholder={placeholder} className="field w-full pr-10" disabled={disabled} required /><span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-600">⌄</span></div>{open && !disabled && queryActive && value.trim().length >= 2 && <div role="listbox" className="station-menu absolute left-0 right-0 top-[4.35rem] z-40 max-h-72 overflow-y-auto rounded-xl border border-slate-700 bg-[#101d2e] p-1 shadow-2xl">{stationSearchState === "loading" && <p className="px-3 py-4 text-sm text-slate-400">Searching stations…</p>}{stationSearchState === "error" && <div className="flex items-center justify-between gap-3 px-3 py-3 text-xs text-rose-200"><span>{stationSearchError}</span><button type="button" className="shrink-0 font-bold text-cyan-300" onMouseDown={(event) => event.preventDefault()} onClick={() => setRetrySearch((count) => count + 1)}>Retry</button></div>}{stationSearchState === "idle" && visibleMatches.length === 0 && <p className="px-3 py-4 text-sm text-slate-400">No matching stations found.</p>}{stationSearchState === "idle" && visibleMatches.length > 0 && <><p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Select a station</p>{visibleMatches.map((station) => <button type="button" key={station.code} className="station-option" onMouseDown={(event) => event.preventDefault()} onClick={() => { setQueryActive(false); setStationSearchState("idle"); onChange(station.code); setOpen(false); }}><span className="station-code">{station.code}</span><span className="station-name"><strong>{station.name || station.code}</strong><small>{station.city ? `${station.city} · Railway station` : "Railway station"}</small></span><span aria-hidden="true" className="text-slate-500">›</span></button>)}</>}</div>}</div>;
 }
 function formatLegDate(journeyDate: string, day: number | null) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(journeyDate) || day === null) return "Date unavailable";
@@ -681,7 +742,7 @@ function formatLegDate(journeyDate: string, day: number | null) {
   return new Intl.DateTimeFormat("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(date);
 }
 
-function TimeDetail({ label, value, date, code, platform }: { label: string; value: string | null; date: string; code: string; platform?: string | null }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p>{date && <p className="mt-0.5 text-xs text-slate-400">{date}</p>}<p className="mt-0.5 text-xs text-slate-500">{code}</p>{platform && <p className="mt-1 text-xs font-semibold text-cyan-300">Platform {platform}</p>}</div>; }
+function TimeDetail({ label, value, date, code, platform }: { label: string; value: string | null; date: string; code: string; platform?: string | null }) { return <div><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-600">{label}</p><p className="mt-1 text-base font-bold text-white">{value ?? "Unavailable"}</p>{date && <p className="mt-0.5 text-xs text-slate-400">{date}</p>}<p className="mt-0.5 text-xs text-slate-500">{code}</p>{platform ? <p className="mt-1 text-xs font-semibold text-cyan-300">Expected platform {platform}</p> : platform === null && <p className="mt-1 text-xs text-slate-500">Platform not known yet</p>}</div>; }
 function stationSummary(station: Station) { return `${station.name || station.code} (${station.code})`; }
 function formatDuration(minutes: number) { const sign = minutes < 0 ? "−" : ""; const absoluteMinutes = Math.abs(minutes); const hours = Math.floor(absoluteMinutes / 60); const remaining = absoluteMinutes % 60; return `${sign}${hours}h ${remaining}m`; }
 function riskColor(level: ConnectionRisk["level"]) { return level === "safe" ? "text-emerald-300" : level === "watch" ? "text-amber-300" : level === "at-risk" ? "text-rose-300" : "text-slate-400"; }

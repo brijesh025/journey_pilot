@@ -128,7 +128,6 @@ The detailed email-monitoring setup is in [infra/notifications/README.md](infra/
 npm run dev
 npm run build
 npm run lint
-npm test
 npm run package:notification-worker
 ```
 

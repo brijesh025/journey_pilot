@@ -22,6 +22,10 @@ export type LiveTrainStatus = {
   delayMinutes: number | null;
   currentStation: string | null;
   disrupted: boolean;
+  /** What is wrong, worded to follow "Train 12345", for example "is diverted between A and B". */
+  notice?: string | null;
+  /** Stations the train will not stop at on this run. */
+  skippedStops?: string[];
   stops: LiveStop[];
 };
 
@@ -44,15 +48,22 @@ export function timetable(message: string, updatedAt: string | null = null): Leg
 const late = (minutes: number) => minutes > 0 ? `${minutes} min late` : "on time";
 
 /** The delay that matters for a connection is the one at the station where the traveller changes trains. */
-export function liveForLeg(status: LiveTrainStatus, destinationCode: string, now: Date): LegLive {
+export function liveForLeg(status: LiveTrainStatus, destinationCode: string, now: Date, boardingCode?: string): LegLive {
   const platform = status.stops.find((item) => item.code === destinationCode)?.platform;
-  const report = delayReport(status, destinationCode, now);
+  const report = delayReport(status, destinationCode, now, boardingCode);
   return platform ? { ...report, platform } : report;
 }
 
-function delayReport(status: LiveTrainStatus, destinationCode: string, now: Date): LegLive {
+function disruptionMessage(status: LiveTrainStatus, destinationCode: string, boardingCode?: string): string {
+  const skipped = status.skippedStops ?? [];
+  const effect = boardingCode && skipped.includes(boardingCode) ? ` It will not stop at ${boardingCode}, where you board.`
+    : skipped.includes(destinationCode) ? ` It will not stop at ${destinationCode}, where you change trains.` : "";
+  return `Train ${status.trainNumber} ${status.notice ?? "has a cancellation, diversion or reschedule notice"}.${effect} Check the official railway enquiry before relying on this connection.`;
+}
+
+function delayReport(status: LiveTrainStatus, destinationCode: string, now: Date, boardingCode?: string): LegLive {
   const { updatedAt } = status;
-  if (status.disrupted) return { source: "disrupted", delayMinutes: 0, updatedAt, message: `Train ${status.trainNumber} has a cancellation, diversion or reschedule notice. Check the official railway enquiry before relying on this connection.` };
+  if (status.disrupted) return { source: "disrupted", delayMinutes: 0, updatedAt, message: disruptionMessage(status, destinationCode, boardingCode) };
 
   const stop = status.stops.find((item) => item.code === destinationCode);
   if (!stop) return timetable("The live report does not include your change station, so timetable times are used.", updatedAt);

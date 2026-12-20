@@ -41,16 +41,56 @@ function validCalendarDate(value: string): string | undefined {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : undefined;
 }
 
-function dateInText(text: string, today: string): string {
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const MONTH_PATTERN = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const DAY_THEN_MONTH = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?(?: of)?[ -]?${MONTH_PATTERN}\\b(?:,? ?(20\\d{2})\\b)?`);
+const MONTH_THEN_DAY = new RegExp(`\\b${MONTH_PATTERN} ?(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,? ?(20\\d{2})\\b)?`);
+// Short names such as "sat" or "sun" only count after a word like "on" or "next".
+const WEEKDAY_PATTERN = /\b(?:(next) )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b|\b(?:on|this|coming|(next)) (sun|mon|tues?|wed|thu(?:rs?)?|fri|sat)\b/;
+
+/** Without a year, a date means the next time it comes round. */
+function calendarDate(today: string, day: string, month: number, year?: string): string | undefined {
+  const build = (value: number) => validCalendarDate(`${value}-${String(month).padStart(2, "0")}-${day.padStart(2, "0")}`);
+  if (year) return build(Number(year.length === 2 ? `20${year}` : year));
+  const thisYear = Number(today.slice(0, 4));
+  const date = build(thisYear);
+  return date && date >= today ? date : build(thisYear + 1);
+}
+
+function dateInText(text: string, today: string): string | undefined {
   const normalized = text.toLowerCase().replace(/\s+/g, " ");
-  if (/\b(?:the )?day after tomorrow\b/.test(normalized)) return dateAfter(today, 2);
-  if (/\b(?:tomorrow|tmrw)\b/.test(normalized)) return dateAfter(today, 1);
-  if (/\b(?:today|tonight|this evening)\b/.test(normalized)) return today;
 
   const isoDate = normalized.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/);
-  if (isoDate) return validCalendarDate(`${isoDate[1]}-${isoDate[2].padStart(2, "0")}-${isoDate[3].padStart(2, "0")}`) ?? today;
-  const numericDate = normalized.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/);
-  if (numericDate) return validCalendarDate(`${numericDate[3]}-${numericDate[2].padStart(2, "0")}-${numericDate[1].padStart(2, "0")}`) ?? today;
+  if (isoDate) return calendarDate(today, isoDate[3], Number(isoDate[2]), isoDate[1]);
+  const numericDate = normalized.match(/\b(\d{1,2})[/-](\d{1,2})[/-]((?:20)?\d{2})\b/) ?? normalized.match(/\b(\d{1,2})\/(\d{1,2})\b/);
+  if (numericDate) return calendarDate(today, numericDate[1], Number(numericDate[2]), numericDate[3]);
+  const dayMonth = normalized.match(DAY_THEN_MONTH);
+  if (dayMonth) return calendarDate(today, dayMonth[1], MONTHS.indexOf(dayMonth[2].slice(0, 3)) + 1, dayMonth[3]);
+  const monthDay = normalized.match(MONTH_THEN_DAY);
+  if (monthDay) return calendarDate(today, monthDay[2], MONTHS.indexOf(monthDay[1].slice(0, 3)) + 1, monthDay[3]);
+
+  if (/\bday after tomorrow\b/.test(normalized)) return dateAfter(today, 2);
+  if (/\b(?:tomorrow|tmrw)\b/.test(normalized)) return dateAfter(today, 1);
+  if (/\b(?:today|tonight|this evening)\b/.test(normalized)) return today;
+  const daysAhead = normalized.match(/\b(?:in|after) (\d{1,2}) days?\b/);
+  if (daysAhead) return dateAfter(today, Number(daysAhead[1]));
+
+  const weekday = normalized.match(WEEKDAY_PATTERN);
+  if (weekday) {
+    const target = WEEKDAYS.indexOf((weekday[2] ?? weekday[4]).slice(0, 3));
+    const days = (target - new Date(`${today}T00:00:00.000Z`).getUTCDay() + 7) % 7;
+    return dateAfter(today, days === 0 && (weekday[1] || weekday[3]) ? 7 : days);
+  }
+  return undefined;
+}
+
+/** Follow-ups such as "fewer transfers" keep the date given earlier in the conversation. */
+function conversationDate(messages: AssistantChatMessage[], today: string): string {
+  for (const message of [...messages].reverse()) {
+    const date = message.role === "user" ? dateInText(message.content, today) : undefined;
+    if (date) return date;
+  }
   return today;
 }
 
@@ -58,7 +98,7 @@ function systemPrompt(today: string, resolvedDate: string) {
   return `You are JourneyPilot's train journey assistant.
 Today's date in India (Asia/Kolkata) is ${today}.
 Resolve words such as today, tomorrow, and the day after tomorrow from that date. Never infer dates from model memory or training data.
-The latest user request resolves to journey date ${resolvedDate}; use exactly this date in the plan_journey tool call, even if other context or model memory suggests a different date.
+The conversation resolves to journey date ${resolvedDate}; use exactly this date in the plan_journey tool call, even if other context or model memory suggests a different date.
 Use the tools whenever the user asks for a route, train, station, date, transfer, delay, or recommendation.
 Never invent train numbers, times, fares, station codes, risk, or availability.
 If the user gives a city or station name instead of a code, call search_stations first and choose the best matching station only after seeing its results.
@@ -164,8 +204,7 @@ async function executeTool(name: string, input: Record<string, unknown>, resolve
 
 export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
   const today = indiaToday();
-  const latestUserMessage = [...input].reverse().find((message) => message.role === "user")?.content ?? "";
-  const resolvedDate = dateInText(latestUserMessage, today);
+  const resolvedDate = conversationDate(input, today);
   const messages: CloudflareMessage[] = [
     { role: "system", content: systemPrompt(today, resolvedDate) },
     ...input.slice(-12).map((message) => ({ role: message.role, content: message.content.slice(0, 2000) })),

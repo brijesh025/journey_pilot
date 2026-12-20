@@ -56,6 +56,6 @@ export async function getLegLive(provider: LiveStatusProvider, query: LegLiveQue
       const matched = status.stops.find((stop) => stop.code === query.from);
       if (matched?.scheduledDeparture?.slice(0, 10) !== query.date) return timetable("No live report matches your travel date, so timetable times are used.");
     }
-    return liveForLeg(status, query.to, now);
+    return liveForLeg(status, query.to, now, query.from);
   } catch (error) { return timetable(failureMessage(error)); }
 }

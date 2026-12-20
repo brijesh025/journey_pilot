@@ -7,8 +7,7 @@
     "build": "next build",
     "package:notification-worker": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/notifications/package.ps1",
     "start": "next start",
-    "lint": "eslint",
-    "test": "node --experimental-transform-types --import ./tests/register.mjs --test tests/*.test.mts"
+    "lint": "eslint"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",

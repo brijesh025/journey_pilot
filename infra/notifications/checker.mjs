@@ -32,6 +32,10 @@ function nowLocalMinutes() {
   return Math.floor((Date.now() + 330 * 60_000) / 60_000);
 }
 
+function localDateOf(minutes) {
+  return new Date(minutes * 60_000).toISOString().slice(0, 10);
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 }
@@ -57,9 +61,21 @@ class RailRadarMonitoringProvider {
   }
 
   async getLiveStatus(leg) {
-    const number = encodeURIComponent(leg.trainNumber);
-    const date = encodeURIComponent(leg.journeyDate);
-    const data = await this.request(`/trains/${number}/live?date=${date}`);
+    const path = `/trains/${encodeURIComponent(leg.trainNumber)}/live?haltsOnly=true`;
+    const boardingDate = shiftedDate(leg.journeyDate, leg.departureDay);
+    const boardingStop = (report) => (report.route ?? []).find((stop) => stop.stationCode === leg.source.code);
+    const isTravellersRun = (report) => boardingStop(report)?.scheduledDeparture?.slice(0, 10) === boardingDate;
+
+    let data = await this.request(path);
+    if (!isTravellersRun(data)) {
+      // RailRadar finds a run by the day it left its origin, which can be before the traveller boards.
+      const departureDay = boardingStop(data)?.departureDay;
+      const startDate = typeof departureDay === "number" ? shiftedDate(boardingDate, 1 - departureDay) : null;
+      const noReport = { delayMinutes: null, status: "unknown", dataUpdatedAt: null, isLive: false };
+      if (!startDate || startDate > localDateOf(nowLocalMinutes())) return noReport;
+      data = await this.request(`${path}&date=${startDate}`);
+      if (!isTravellersRun(data)) return noReport;
+    }
     return {
       delayMinutes: typeof data.delayMinutes === "number" ? Math.max(0, data.delayMinutes) : null,
       status: String(data.status ?? "unknown"),
@@ -73,12 +89,14 @@ class RailRadarMonitoringProvider {
     const to = encodeURIComponent(toCode);
     const day = encodeURIComponent(date);
     const data = await this.request(`/trains/between/${from}/${to}?date=${day}`);
+    // RailRadar counts days from the train's origin. Count them from boarding, which is on the searched date.
+    const arrivalDay = (item) => typeof item.from?.day === "number" && typeof item.to?.day === "number" ? Math.max(0, item.to.day - item.from.day) : 0;
     return (data.trains ?? []).slice(0, 60).map((item) => ({
       number: String(item.train?.number ?? ""),
       name: String(item.train?.name ?? "Unknown train"),
       journeyDate: date,
-      source: { ...(item.from ?? {}), day: typeof item.from?.day === "number" ? Math.max(0, item.from.day - 1) : 0 },
-      destination: { ...(item.to ?? {}), day: typeof item.to?.day === "number" ? Math.max(0, item.to.day - 1) : 0 },
+      source: { ...(item.from ?? {}), day: 0 },
+      destination: { ...(item.to ?? {}), day: arrivalDay(item) },
       durationMinutes: typeof item.duration === "number" ? item.duration : null,
     })).filter((train) => train.number && train.source.departure && train.destination.arrival);
   }
@@ -88,6 +106,7 @@ class RailRadarMonitoringProvider {
 class ScheduleRulesNotificationStrategy {
   rankAlternatives(plan, connectionIndex, previousDelay, alternatives) {
     const previous = plan.legs[connectionIndex];
+    const next = plan.legs[connectionIndex + 1];
     const previousArrival = localDateTime(previous.journeyDate, previous.arrivalDay, previous.arrival);
     if (previousArrival === null) return [];
     const expectedArrival = previousArrival + previousDelay;
@@ -160,7 +179,10 @@ async function findRisk(plan, index, delayMinutes) {
 }
 
 async function alternativesFor(plan, risk) {
-  const date = shiftedDate(risk.from.journeyDate, risk.from.arrivalDay);
+  // Never search a day that is already over by the time the delayed train arrives.
+  const arrives = localDateOf(localDateTime(risk.from.journeyDate, risk.from.arrivalDay, risk.from.arrival) + risk.delayMinutes);
+  const planned = shiftedDate(risk.to.journeyDate, risk.to.departureDay);
+  const date = arrives > planned ? arrives : planned;
   const candidates = await monitoringProvider.findAlternatives(risk.from.destination.code, risk.to.destination.code, date);
   const viable = decisionStrategy.rankAlternatives(plan, risk.index, risk.delayMinutes, candidates);
   return viable.map((item) => ({ ...item, date: dateLabel(item.departureAt) }));

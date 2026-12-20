@@ -38,6 +38,12 @@ function dateValue(value: string | null): number | null {
   return Date.UTC(year, month, day);
 }
 
+/** The app uses YYYY-MM-DD everywhere. A format we do not recognise is passed on unchanged. */
+function isoDate(value: string): string {
+  const time = dateValue(value);
+  return time === null ? value : new Date(time).toISOString().slice(0, 10);
+}
+
 function dayOffset(start: string, end: string | null): number {
   const startDate = dateValue(start); const endDate = dateValue(end);
   return startDate !== null && endDate !== null ? Math.round((endDate - startDate) / 86_400_000) : 0;
@@ -99,7 +105,7 @@ export class LokoPnrProvider implements PnrProvider, StationSearchProvider {
     const destination = station(body.destination_station);
     if (!trainNumber || !boardingPoint.code || !destination.code) throw new RailwayProviderError("NOT_FOUND", "Loko did not return journey details for this PNR", 404);
 
-    const journeyDate = typeof body.doj === "string" ? body.doj : String(body.doj ?? "");
+    const journeyDate = isoDate(String(body.doj ?? "").trim());
     const departure = text(body.boarding_station?.departure_time);
     const arrival = text(body.destination_station?.arrival_time);
     const arrivalDay = dayOffset(journeyDate, text(body.destination_station?.arrival_date));

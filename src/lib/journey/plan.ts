@@ -17,6 +17,10 @@ export function replaceLeg(plan: JourneyPlan, index: number, leg: JourneyPlanLeg
   const legs = plan.mode === "manual" ? plan.legs.slice(0, index) : plan.legs.filter((_, itemIndex) => itemIndex !== index);
   return plan.mode === "manual" ? { ...plan, legs: [...legs, leg] } : { ...plan, legs };
 }
+/** Puts other trains in place of some legs and keeps the rest of the journey. */
+export function swapLegs(plan: JourneyPlan, index: number, count: number, legs: JourneyPlanLeg[]): JourneyPlan {
+  return { ...plan, legs: [...plan.legs.slice(0, index), ...legs, ...plan.legs.slice(index + count)] };
+}
 export function removeLeg(plan: JourneyPlan, index: number): JourneyPlan {
   return plan.mode === "manual" ? { ...plan, legs: plan.legs.slice(0, index) } : { ...plan, legs: plan.legs.filter((_, itemIndex) => itemIndex !== index) };
 }

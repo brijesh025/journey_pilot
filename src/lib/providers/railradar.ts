@@ -40,17 +40,33 @@ function liveStop(value: Record<string, unknown>): LiveStop {
   return { code: String(value.stationCode ?? ""), name: String(value.stationName ?? ""), scheduledDeparture: text(value.scheduledDeparture), departureDay: number(value.departureDay), arrivalDelayMinutes: number(value.delayArrival), arrived: value.provenance === "observed" && text(value.actualArrival) !== null, platform: text(value.platform) };
 }
 
+type LiveException = { type?: unknown; message?: unknown; diverted?: { from?: { name?: unknown }; to?: { name?: unknown }; cancelledStationCodes?: unknown } };
+const titleCase = (value: string) => value.toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+
+function noticeOf(exceptions: LiveException[], status: string): string | null {
+  const [first] = exceptions;
+  if (!first) return /cancel/i.test(status) ? "is cancelled" : null;
+  const from = text(first.diverted?.from?.name), to = text(first.diverted?.to?.name);
+  if (from && to) return `is diverted between ${titleCase(from)} and ${titleCase(to)}`;
+  const detail = text(first.message)?.replace(/^\[|\]$/g, "").replace(/\.$/, "").trim();
+  return detail ? `has a service notice: ${detail}` : null;
+}
+
 export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatus {
   const location = (data.currentLocation ?? {}) as Record<string, unknown>;
+  const exceptions = Array.isArray(data.exceptions) ? data.exceptions as LiveException[] : [];
+  const status = text(data.status) ?? "unknown";
   return {
     trainNumber: String(data.trainNumber ?? ""),
     startDate: text(data.startDate),
     updatedAt: text(data.lastUpdatedAt),
-    status: text(data.status) ?? "unknown",
+    status,
     tracked: data.isLive === true && data.trackingMode !== "none",
     delayMinutes: number(data.delayMinutes),
     currentStation: text(location.stationName),
-    disrupted: (Array.isArray(data.exceptions) && data.exceptions.length > 0) || /cancel/i.test(String(data.status ?? "")),
+    disrupted: exceptions.length > 0 || /cancel/i.test(status),
+    notice: noticeOf(exceptions, status),
+    skippedStops: exceptions.flatMap((item) => Array.isArray(item.diverted?.cancelledStationCodes) ? item.diverted.cancelledStationCodes.map(String) : []),
     stops: Array.isArray(data.route) ? (data.route as Array<Record<string, unknown>>).map(liveStop) : [],
   };
 }

@@ -1,4 +1,4 @@
-import { GetCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getAuthenticatedIdentity } from "@/lib/auth/server";
 import { dynamo, tableName } from "@/lib/db/dynamodb";
 import { deleteMonitoringSchedule, saveMonitoringSchedule } from "@/lib/notifications/scheduler";

@@ -319,7 +319,6 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
   const [destination, setDestination] = useState("");
   const [travelDate, setTravelDate] = useState(todayLocal());
   const [priority, setPriority] = useState("balanced");
-  const [options, setOptions] = useState<TrainSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [chatInput, setChatInput] = useState("");
@@ -328,7 +327,7 @@ function AssistantPlanner({ onOptions }: { onOptions: (options: PlannedOption[])
 
   async function search(event: FormEvent) {
     event.preventDefault();
-    setError(""); setOptions([]); setLoading(true);
+    setError(""); setLoading(true);
     try {
       const response = await fetch("/api/journeys/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: origin, to: destination, date: travelDate, maxTransfers: priority === "comfortable" ? 1 : 2, minTransferMinutes: priority === "safest" ? 90 : 60 }) });
       const result = await readJson<{ data: unknown }>(response);

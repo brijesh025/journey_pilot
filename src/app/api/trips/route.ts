@@ -32,7 +32,8 @@ export async function GET(request: Request) {
       const normalizedPlan = plan && item.timeModelVersion !== 2 ? normalizeLegacyPlan(plan) : plan;
       const safeItem = { ...item, ...(normalizedPlan ? { plan: normalizedPlan, timeModelVersion: 2 } : {}) };
       if (!monitoring) return safeItem;
-      const { recipientEmail: _recipientEmail, ...publicMonitoring } = monitoring;
+      const publicMonitoring = { ...monitoring };
+      delete publicMonitoring.recipientEmail;
       return { ...safeItem, monitoring: publicMonitoring };
     });
     return Response.json({ data });

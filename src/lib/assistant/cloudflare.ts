@@ -18,13 +18,54 @@ type CloudflareChatResponse = {
   errors?: Array<{ message?: string }>;
 };
 
-const systemPrompt = `You are JourneyPilot's train journey assistant.
+function indiaToday(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function dateAfter(today: string, days: number) {
+  const date = new Date(`${today}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function validCalendarDate(value: string): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : undefined;
+}
+
+function dateInText(text: string, today: string): string {
+  const normalized = text.toLowerCase().replace(/\s+/g, " ");
+  if (/\b(?:the )?day after tomorrow\b/.test(normalized)) return dateAfter(today, 2);
+  if (/\b(?:tomorrow|tmrw)\b/.test(normalized)) return dateAfter(today, 1);
+  if (/\b(?:today|tonight|this evening)\b/.test(normalized)) return today;
+
+  const isoDate = normalized.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/);
+  if (isoDate) return validCalendarDate(`${isoDate[1]}-${isoDate[2].padStart(2, "0")}-${isoDate[3].padStart(2, "0")}`) ?? today;
+  const numericDate = normalized.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2})\b/);
+  if (numericDate) return validCalendarDate(`${numericDate[3]}-${numericDate[2].padStart(2, "0")}-${numericDate[1].padStart(2, "0")}`) ?? today;
+  return today;
+}
+
+function systemPrompt(today: string, resolvedDate: string) {
+  return `You are JourneyPilot's train journey assistant.
+Today's date in India (Asia/Kolkata) is ${today}.
+Resolve words such as today, tomorrow, and the day after tomorrow from that date. Never infer dates from model memory or training data.
+The latest user request resolves to journey date ${resolvedDate}; use exactly this date in the plan_journey tool call, even if other context or model memory suggests a different date.
 Use the tools whenever the user asks for a route, train, station, date, transfer, delay, or recommendation.
 Never invent train numbers, times, fares, station codes, risk, or availability.
 If the user gives a city or station name instead of a code, call search_stations first and choose the best matching station only after seeing its results.
 For a route request, call plan_journey after resolving both endpoints.
 Explain the returned options in simple language. Compare total time, number of changes, transfer wait, risk, and reliability. Say clearly when fare data is unavailable.
 Recommend only options returned by the planner. Mention that timetable and delay data can change and users should confirm railway announcements before travelling.`;
+}
 
 const tools = [
   {
@@ -96,7 +137,7 @@ function validDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
-async function executeTool(name: string, input: Record<string, unknown>): Promise<{ data: unknown; options?: PlannedOption[] }> {
+async function executeTool(name: string, input: Record<string, unknown>, resolvedDate: string): Promise<{ data: unknown; options?: PlannedOption[] }> {
   if (name === "search_stations") {
     const query = typeof input.query === "string" ? input.query.trim().slice(0, 80) : "";
     if (query.length < 2) return { data: { error: "Station search needs at least two characters." } };
@@ -107,14 +148,14 @@ async function executeTool(name: string, input: Record<string, unknown>): Promis
   if (name === "plan_journey") {
     const from = typeof input.from === "string" ? input.from.trim().toUpperCase() : "";
     const to = typeof input.to === "string" ? input.to.trim().toUpperCase() : "";
-    const date = input.date;
+    const date = resolvedDate;
     if (!/^[A-Z0-9]{2,6}$/.test(from) || !/^[A-Z0-9]{2,6}$/.test(to) || from === to || !validDate(date)) {
       return { data: { error: "The planner needs two different station codes and a date in YYYY-MM-DD format." } };
     }
     const maxTransfers = input.maxTransfers === 0 ? 0 : input.maxTransfers === 1 ? 1 : 2;
     const minTransferMinutes = input.minTransferMinutes === 90 ? 90 : 60;
     const payload = await new RailRadarProvider().planJourney({ from, to, date, maxTransfers, minTransferMinutes, maxItineraries: 20 });
-    const options = normalizeRoutePlans(payload).slice(0, 6);
+    const options = normalizeRoutePlans(payload, date).slice(0, 6);
     return { data: { origin: from, destination: to, date, options }, options };
   }
 
@@ -122,8 +163,11 @@ async function executeTool(name: string, input: Record<string, unknown>): Promis
 }
 
 export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
+  const today = indiaToday();
+  const latestUserMessage = [...input].reverse().find((message) => message.role === "user")?.content ?? "";
+  const resolvedDate = dateInText(latestUserMessage, today);
   const messages: CloudflareMessage[] = [
-    { role: "system", content: systemPrompt },
+    { role: "system", content: systemPrompt(today, resolvedDate) },
     ...input.slice(-12).map((message) => ({ role: message.role, content: message.content.slice(0, 2000) })),
   ];
   let latestOptions: PlannedOption[] = [];
@@ -155,7 +199,7 @@ export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
       } else if (call.arguments && typeof call.arguments === "object") {
         toolInput = call.arguments;
       }
-      const toolResult = await executeTool(toolName, toolInput);
+      const toolResult = await executeTool(toolName, toolInput, resolvedDate);
       if (toolResult.options) latestOptions = toolResult.options;
       messages.push({ role: "tool", content: JSON.stringify(toolResult.data) });
     }

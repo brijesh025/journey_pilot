@@ -6,8 +6,6 @@ type RailRadarEnvelope<T> = { success: boolean; data?: T; error?: { code?: strin
 const BASE_URL = "https://api.railradar.in/v1";
 
 function required(value: string | undefined, label: string) { const result = value?.trim(); if (!result) throw new RailwayProviderError("INVALID_INPUT", `${label} is required`, 400); return result; }
-// RailRadar numbers the start date as day 1; JourneyPilot stores zero-based offsets.
-function dayOffset(value: unknown): number | null { return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value - 1) : null; }
 function mapError(status: number, body: RailRadarEnvelope<unknown>) {
   const code = body.error?.code;
   if (status === 429 || code === "TOO_MANY_REQUESTS") return new RailwayProviderError("RATE_LIMITED", "Railway provider rate limit reached", 429, body.meta?.traceId);

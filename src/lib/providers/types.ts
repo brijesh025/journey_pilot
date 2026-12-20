@@ -44,9 +44,3 @@ export interface RoutePlannerProvider { planJourney(input: RoutePlannerRequest):
 
 export interface RailwayProvider extends TrainSearchProvider, PnrProvider {}
 
-export type ProviderHealth = {
-  provider: string;
-  available: boolean;
-  lastError?: string;
-};
-

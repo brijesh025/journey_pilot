@@ -20,6 +20,13 @@ function dayOffset(base: string, date?: string) {
   return Number.isFinite(difference) ? Math.max(0, Math.round(difference / 86_400_000)) : 0;
 }
 
+function dateAtOffset(base: string, offset: number) {
+  if (!base) return "";
+  const date = new Date(`${base}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
 function riskScore(value: string) {
   if (value === "safe") return 0;
   if (value === "watch") return 1;
@@ -27,7 +34,7 @@ function riskScore(value: string) {
   return 3;
 }
 
-export function normalizeRoutePlans(payload: unknown): PlannedOption[] {
+export function normalizeRoutePlans(payload: unknown, requestedDate?: string): PlannedOption[] {
   const data = payload as RawPlannerPayload;
   const route = data.segments?.[0]?.plan;
   if (!route) return [];
@@ -44,8 +51,11 @@ export function normalizeRoutePlans(payload: unknown): PlannedOption[] {
     if (!legs.length) return [];
     const baseDate = legs[0].from?.date ?? "";
     const mapped: JourneyPlanLeg[] = legs.map((leg, index) => {
-      const journeyDate = leg.from?.date ?? baseDate;
-      return { id: `assist-${index}-${leg.train?.number ?? "train"}-${journeyDate}`, mode: "manual", journeyDate, trainNumber: leg.train?.number ?? "", trainName: leg.train?.name ?? "Train", source: station(leg.from?.code, leg.from?.name), destination: station(leg.to?.code, leg.to?.name), departure: leg.from?.departure ?? null, arrival: leg.to?.arrival ?? null, departureDay: 0, arrivalDay: dayOffset(journeyDate, leg.to?.date), durationMinutes: leg.durationMinutes ?? null, distanceKm: leg.distanceKm ?? null, runDays: [], bookingStatus: null };
+      const providerJourneyDate = leg.from?.date ?? baseDate;
+      const departureDay = dayOffset(baseDate, providerJourneyDate);
+      const journeyDate = requestedDate ? dateAtOffset(requestedDate, departureDay) : providerJourneyDate;
+      const arrivalDay = dayOffset(providerJourneyDate, leg.to?.date);
+      return { id: `assist-${index}-${leg.train?.number ?? "train"}-${journeyDate}`, mode: "manual", journeyDate, trainNumber: leg.train?.number ?? "", trainName: leg.train?.name ?? "Train", source: station(leg.from?.code, leg.from?.name), destination: station(leg.to?.code, leg.to?.name), departure: leg.from?.departure ?? null, arrival: leg.to?.arrival ?? null, departureDay: requestedDate ? 0 : departureDay, arrivalDay, durationMinutes: leg.durationMinutes ?? null, distanceKm: leg.distanceKm ?? null, runDays: [], bookingStatus: null };
     });
     const key = mapped.map((leg) => `${leg.trainNumber}:${leg.journeyDate}:${leg.source.code}`).join("|");
     if (seen.has(key)) return [];

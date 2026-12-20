@@ -1,75 +1,37 @@
-# JourneyPilot Bedrock assistant setup
+# JourneyPilot Cloudflare Workers AI assistant
 
-The chat assistant uses Amazon Bedrock Converse API from the Next.js server.
-The model can call two server-controlled tools:
+The chat assistant calls Cloudflare Workers AI from the Next.js server through
+Cloudflare's native model-run REST endpoint. The model can call two server-side
+tools:
 
-- `search_stations` uses the existing station provider.
+- `search_stations` uses JourneyPilot's station provider.
 - `plan_journey` uses RailRadar and returns normalized route options.
 
-The browser never receives AWS credentials or the RailRadar key.
+The browser never receives the Cloudflare API token or RailRadar key.
 
-In Amplify, do not configure `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or
-`AWS_SESSION_TOKEN` as app environment variables. The server SDK should obtain
-temporary credentials from the configured Amplify compute role. If Bedrock's
-AccessDenied error names an IAM user, the deployment is still using that
-user's static credentials instead of the compute role.
+## Configure Cloudflare
 
-## Amplify environment variables
+1. In Cloudflare, copy the account ID from the account overview.
+2. Create an API token restricted to this account with **Workers AI Read** access.
+3. Add the following server environment variables to `.env.local` for local
+   development and to the Amplify app environment for deployment:
 
-Add these to the Amplify app environment variables:
+   | Name | Value |
+   | --- | --- |
+   | `CLOUDFLARE_ACCOUNT_ID` | Your 32-character Cloudflare account ID |
+   | `CLOUDFLARE_API_TOKEN` | The API token value |
+   | `CLOUDFLARE_AI_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
 
-| Name                 | Value                     |
-| -------------------- | ------------------------- |
-| `BEDROCK_REGION`   | `ap-south-1`            |
-| `BEDROCK_MODEL_ID` | `amazon.nova-lite-v1:0` |
+`CLOUDFLARE_AI_MODEL` is optional; the assistant uses the value above when it is
+not set. Keep all three variables server-only. Do not prefix them with
+`NEXT_PUBLIC_`.
 
-The model ID is configurable so another Bedrock model can be selected later.
-Amazon Nova Lite is available in `ap-south-1`; check the Bedrock model card if
-you decide to change the model.
+The selected model supports function calling. JourneyPilot still runs and
+validates each tool itself; the model cannot directly call RailRadar or access
+credentials.
 
-## Amplify IAM permission
+## Usage limits
 
-Add this inline policy to `JourneyPilotAmplifyComputeRole`:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Sid": "InvokeJourneyPilotAssistantModel",
-    "Effect": "Allow",
-    "Action": "bedrock:InvokeModel",
-    "Resource": "arn:aws:bedrock:ap-south-1::foundation-model/amazon.nova-lite-v1:0"
-  }]
-}
-```
-
-If you later use a different model ID, update the resource ARN to match it.
-The role already used by the Amplify server must be the role receiving this
-permission; this is not a browser permission. Also attach the app's existing
-DynamoDB and Scheduler permissions to this same compute role.
-
-## Local development
-
-For local development only, local server credentials need their own `bedrock:InvokeModel` permission;
-the Amplify compute role policy does not grant permission to your local IAM
-user. Attach this inline policy to the IAM user or role whose credentials your
-local app uses, replacing the account ID if needed:
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Sid": "InvokeJourneyPilotAssistantModel",
-    "Effect": "Allow",
-    "Action": "bedrock:InvokeModel",
-    "Resource": "arn:aws:bedrock:ap-south-1::foundation-model/amazon.nova-lite-v1:0"
-  }]
-}
-```
-
-Set `BEDROCK_REGION` and optionally `BEDROCK_MODEL_ID` in `.env.local`. Do not
-prefix either variable with `NEXT_PUBLIC_`.
-
-Bedrock inference is billed according to the selected model and token usage.
-The application limits each request to twelve recent messages and four model
-tool turns. Add a budget alarm before opening the assistant to many users.
+Workers AI usage depends on the Cloudflare plan and selected model. Check the
+Workers AI dashboard for current limits and usage. The assistant limits each
+request to twelve recent messages and four tool turns.

@@ -11,7 +11,6 @@
     "test": "node --experimental-transform-types --import ./tests/register.mjs --test tests/*.test.mts"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.1194.0",
     "@aws-sdk/client-dynamodb": "^3.1193.0",
     "@aws-sdk/client-scheduler": "^3.1194.0",
     "@aws-sdk/client-sesv2": "^3.1194.0",

@@ -29,12 +29,27 @@ export type LiveTrainStatus = {
   stops: LiveStop[];
 };
 
+/** The live figures behind a message, so they can be shown separately. */
+export type LiveReport = {
+  state: "running" | "arrived" | "not-started";
+  near: string | null;
+  delayNow: number | null;
+  /** The change station, and how late the train is or will be there. */
+  place: string;
+  delayThere: number;
+  /** False when we only assume that the current delay stays the same. */
+  estimated: boolean;
+};
+
 /** What one journey leg needs from live data. "timetable" means no live delay is being applied. */
 export type LegLive = {
   source: "live" | "timetable" | "disrupted";
   delayMinutes: number;
   message: string;
   updatedAt: string | null;
+  report?: LiveReport;
+  /** True when the last refresh failed and this is an older report. */
+  refreshFailed?: boolean;
   /** Expected arrival platform at the change station, when the report has one. */
   platform?: string | null;
 };
@@ -69,7 +84,7 @@ function delayReport(status: LiveTrainStatus, destinationCode: string, now: Date
   if (!stop) return timetable("The live report does not include your change station, so timetable times are used.", updatedAt);
   if (stop.arrived && stop.arrivalDelayMinutes !== null) {
     const delay = Math.max(0, stop.arrivalDelayMinutes);
-    return { source: "live", delayMinutes: delay, updatedAt, message: `Arrived at ${stop.name} ${late(delay)}.` };
+    return { source: "live", delayMinutes: delay, updatedAt, message: `Arrived at ${stop.name} ${late(delay)}.`, report: { state: "arrived", near: null, delayNow: null, place: stop.name, delayThere: delay, estimated: false } };
   }
 
   const current = status.delayMinutes === null ? null : Math.max(0, status.delayMinutes);
@@ -83,7 +98,7 @@ function delayReport(status: LiveTrainStatus, destinationCode: string, now: Date
 
   const expected = stop.arrivalDelayMinutes === null ? current : Math.max(0, stop.arrivalDelayMinutes);
   const where = status.status === "not-started" ? "Departure is running" : `Now${status.currentStation ? ` near ${status.currentStation}` : ""},`;
-  return { source: "live", delayMinutes: expected, updatedAt, message: `${where} ${late(current)}. Expected at ${stop.name} ${late(expected)} (${stop.arrivalDelayMinutes === null ? "assuming the delay stays the same" : "RailRadar estimate"}).` };
+  return { source: "live", delayMinutes: expected, updatedAt, message: `${where} ${late(current)}. Expected at ${stop.name} ${late(expected)} (${stop.arrivalDelayMinutes === null ? "assuming the delay stays the same" : "RailRadar estimate"}).`, report: { state: status.status === "not-started" ? "not-started" : "running", near: status.currentStation, delayNow: current, place: stop.name, delayThere: expected, estimated: stop.arrivalDelayMinutes !== null } };
 }
 
 /** Delay applied to a leg: a what-if value wins over live data, which wins over the timetable. */

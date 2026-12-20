@@ -1,4 +1,5 @@
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
+import { formatSpan } from "@/lib/journey/duration";
 import type { LiveStop, LiveTrainStatus } from "@/lib/journey/live";
 import { RailwayProviderError, type LiveStatusProvider, type PlatformProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest } from "@/lib/providers/types";
 
@@ -48,6 +49,9 @@ function noticeOf(exceptions: LiveException[], status: string): string | null {
   if (!first) return /cancel/i.test(status) ? "is cancelled" : null;
   const from = text(first.diverted?.from?.name), to = text(first.diverted?.to?.name);
   if (from && to) return `is diverted between ${titleCase(from)} and ${titleCase(to)}`;
+  // "Train is Rescheduled, Now it will start from ... at 19:45 20-Dec (01:00 hrs. late)"
+  const restart = /rescheduled.* at (\d{1,2}:\d{2}) (\d{1,2})-([a-z]{3}).*\((\d{1,2}):(\d{2}) hrs/i.exec(text(first.message) ?? "");
+  if (restart) return `is rescheduled. It now starts its run at ${restart[1]} on ${restart[2]} ${restart[3]}, ${formatSpan(Number(restart[4]) * 60 + Number(restart[5]))} late`;
   const detail = text(first.message)?.replace(/^\[|\]$/g, "").replace(/\.$/, "").trim();
   return detail ? `has a service notice: ${detail}` : null;
 }

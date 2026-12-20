@@ -1,11 +1,6 @@
-import { absoluteTime, arrivalDate, calculateCandidateRisk, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
-import type { ConnectionRisk, JourneyPlan, JourneyPlanLeg, TrainSummary } from "@/lib/journey/types";
+import { absoluteTime, arrivalDate, calculateConnectionRisks, defaultRiskThresholds } from "@/lib/journey/risk";
+import type { ConnectionRisk, JourneyPlan, JourneyPlanLeg } from "@/lib/journey/types";
 import { transferSettings } from "@/lib/platforms/transfer";
-
-export type AlternativeTrain = {
-  train: TrainSummary;
-  risk: ConnectionRisk | null;
-};
 
 /** Trains that could take the place of `replaces` legs of the journey, starting at one leg. */
 export type LegOption = { legs: JourneyPlanLeg[]; replaces: number };
@@ -45,14 +40,4 @@ export function checkOptions(options: LegOption[], plan: JourneyPlan, index: num
     const connections = calculateConnectionRisks({ ...plan, legs: chain }, thresholds, before ? { [before.id]: previousDelay } : {});
     return [{ ...option, connections, fits: connections.every((risk) => risk.level === "safe") }];
   }).sort((a, b) => Number(b.fits) - Number(a.fits) || reaches(a.legs[a.legs.length - 1])! - reaches(b.legs[b.legs.length - 1])! || boards(b.legs[0])! - boards(a.legs[0])!);
-}
-
-/** Trains that are not risky with this delay, earliest to reach the destination first. */
-export function catchableAlternatives(trains: TrainSummary[], previousLeg: JourneyPlanLeg, date: string, delayMinutes: number, transferMinutes = defaultRiskThresholds.defaultTransferMinutes): AlternativeTrain[] {
-  const thresholds = { ...defaultRiskThresholds, defaultTransferMinutes: transferMinutes };
-  const arrives = ({ train }: AlternativeTrain) => absoluteTime(train.to.arrival, date, train.to.day) ?? Number.POSITIVE_INFINITY;
-  return trains
-    .map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, thresholds, date, delayMinutes) }))
-    .filter(({ risk }) => risk?.level === "safe")
-    .sort((a, b) => { const x = arrives(a), y = arrives(b); return x === y ? 0 : x < y ? -1 : 1; });
 }

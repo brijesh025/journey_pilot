@@ -103,6 +103,7 @@ Use the tools whenever the user asks for a route, train, station, date, transfer
 Never invent train numbers, times, fares, station codes, risk, or availability.
 If the user gives a city or station name instead of a code, call search_stations first and choose the best matching station only after seeing its results.
 For a route request, call plan_journey after resolving both endpoints.
+If the conversation does not name both the origin and the destination, do not guess them and do not call any tool. Ask for the missing place.
 Explain the returned options in simple language. Compare total time, number of changes, transfer wait, risk, and reliability. Say clearly when fare data is unavailable.
 Recommend only options returned by the planner. Mention that timetable and delay data can change and users should confirm railway announcements before travelling.`;
 }
@@ -192,8 +193,10 @@ async function executeTool(name: string, input: Record<string, unknown>, resolve
     if (!/^[A-Z0-9]{2,6}$/.test(from) || !/^[A-Z0-9]{2,6}$/.test(to) || from === to || !validDate(date)) {
       return { data: { error: "The planner needs two different station codes and a date in YYYY-MM-DD format." } };
     }
-    const maxTransfers = input.maxTransfers === 0 ? 0 : input.maxTransfers === 1 ? 1 : 2;
-    const minTransferMinutes = input.minTransferMinutes === 90 ? 90 : 60;
+    // The model often sends numbers as text, such as "1".
+    const changes = String(input.maxTransfers ?? "").trim();
+    const maxTransfers = changes === "0" ? 0 : changes === "1" ? 1 : 2;
+    const minTransferMinutes = Number(input.minTransferMinutes) === 90 ? 90 : 60;
     const payload = await new RailRadarProvider().planJourney({ from, to, date, maxTransfers, minTransferMinutes, maxItineraries: 20 });
     const options = normalizeRoutePlans(payload, date).slice(0, 6);
     return { data: { origin: from, destination: to, date, options }, options };
@@ -211,7 +214,7 @@ export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
   ];
   let latestOptions: PlannedOption[] = [];
 
-  for (let turn = 0; turn < 4; turn += 1) {
+  for (let turn = 0; turn < 6; turn += 1) {
     const response = await chatCompletion(messages);
     const result = response.result;
     if (!result) throw new Error("Cloudflare Workers AI returned an empty assistant response.");
@@ -242,6 +245,8 @@ export async function answerWithJourneyTools(input: AssistantChatMessage[]) {
       if (toolResult.options) latestOptions = toolResult.options;
       messages.push({ role: "tool", content: JSON.stringify(toolResult.data) });
     }
+    // The page shows the routes themselves, so there is no need to wait for the model to describe them.
+    if (latestOptions.length) return { text: `Found ${latestOptions.length} route options for ${resolvedDate}.`, options: latestOptions };
   }
   throw new Error("The assistant used too many planning steps. Please try a shorter request.");
 }

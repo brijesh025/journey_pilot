@@ -1,160 +1,219 @@
 # JourneyPilot
 
-JourneyPilot helps travellers plan multi-train journeys in India and understand the risk of missing a connection. It combines railway timetable/provider data, explainable connection checks, an AI-assisted route search, and optional email monitoring in one web app.
+**Know if you'll make your next train, and what to take if you won't.**
 
-## Features
+Your first train is running 50 minutes late. Your next one leaves from another platform at a station you've never been to. Will you make it?
 
-### Build my route
+Railway apps can tell you that a train is late. JourneyPilot tells you what that does to the rest of your trip. It checks every change of trains, explains the risk in plain words and suggests other trains when a connection looks tight.
 
-- Search stations by name or code and pick from suggestions.
-- Choose a journey date from the calendar and find trains between the selected stations.
-- Add trains one transfer at a time to build a multi-train itinerary.
-- Edit a train or middle station and rebuild the affected onward connections.
-- See each train in a vertical journey view, including departure/arrival date and time, travel duration, and booking status when available.
-- Get timetable-based connection risk explanations and alternative trains. Suggestions prefer a positive connection buffer and give priority to connections with at least 60 minutes of scheduled buffer.
-- Use the what-if delay control to see how a delay changes connection risk.
+**Live app:** https://journey-pilot.amplify.app/
 
-### ChatJourney AI
+Built for [Winter Hacks](https://www.wemakedevs.org/aws/winter), the third hackathon of the Bharat Builds Tour by WeMakeDevs and AWS, 17 to 20 December 2026.
 
-Describe a trip in natural language, including preferences such as a preferred arrival time, fewer transfers, or a longer transfer buffer. The assistant resolves relative dates using the current date in India, looks up station names, calls the route planner, and returns route options. It must use returned railway data for train and timetable facts; it does not invent fares or train details.
+| Your journey | What if my train is late? |
+| --- | --- |
+| ![A two-train journey with times, expected platforms and a connection marked not risky](docs/images/journey.png) | ![The what-if slider at 2h 10m late, showing a risky connection and other trains to choose](docs/images/what-if.png) |
 
-### Smart Explorer AI
+## Contents
 
-Choose an origin, destination, and date to compare direct and connecting options returned by the RailRadar journey planner. The app ranks and highlights options using journey time, transfers, wait time, and connection risk. Expand an option to inspect its trains and transfers in the journey view.
+- [Who it is for](#who-it-is-for)
+- [What it does](#what-it-does)
+- [Try it](#try-it)
+- [How we use AWS](#how-we-use-aws)
+- [How the connection check works](#how-the-connection-check-works)
+- [Run it locally](#run-it-locally)
+- [Deploy](#deploy)
+- [Project structure](#project-structure)
+- [Limits](#limits)
+- [Team](#team)
+- [AI tools and credits](#ai-tools-and-credits)
 
-### Import with PNR
+## Who it is for
 
-Import booked train details using a 10-digit PNR. Multiple PNRs can be added to the same journey. PNR data availability depends on the configured provider.
+Anyone in India whose trip needs more than one train: students going home, families, and people travelling to places with no direct train. It matters most in winter, when fog in the north makes delays common.
 
-### Accounts and saved journeys
+## What it does
 
-- Visitors can explore the planner as guests. The app prompts for a guest name or account when a guest first tries an account-backed action.
-- Users can register, verify their email, sign in, and recover a forgotten password through Amazon Cognito.
-- Signed-in users can save, reopen, and remove journeys. Journey records are stored in DynamoDB and scoped to the authenticated Cognito user.
-- The selected workspace tab and theme are remembered in the browser.
+**Checks every connection**
 
-### Optional email monitoring
+- Says "Not risky", "Risky" or "Can't confirm" for each change, with the reason.
+- Uses live running status when it is available, and the timetable when it is not.
+- Estimates the time to change trains from the expected platforms.
+- Shows service notices, such as a diverted or rescheduled train.
 
-Signed-in users with a verified email can opt into per-journey monitoring, choose 30- or 60-minute checks, and select delay alerts, connection-risk alerts, or both. EventBridge Scheduler invokes a Lambda checker. The checker uses timetable and live-status data, looks for safe alternatives when a connection may be missed, and sends email through Amazon SES. Monitoring can be turned off from the journey settings.
+**Helps when something goes wrong**
 
-## Technology and services
+- Suggests other trains that fit the rest of the journey. One click swaps the train and keeps everything else.
+- Offers a route with changes, or a train the next day, when no single train fits.
+- Has a what-if slider: make your train 2 hours late, see if you would still make it, and choose a train that works.
+- Emails you about delays and risky connections, if you turn on alerts for a saved journey.
 
-| Area | Technology/service | Purpose |
-| --- | --- | --- |
-| Web application | Next.js 16, React 19, TypeScript | Single-page journey planning experience and server API routes |
-| Styling | Tailwind CSS 4 | Responsive interface and light/dark themes |
-| Railway train search and live status | RailRadar API | Trains between stations, live running data, and planner results |
-| Route planning | RailRadar planner endpoint | Direct and multi-transfer itinerary options |
-| Station lookup and PNR | Loko API | Station suggestions and booked journey import |
-| AI assistant | Cloudflare Workers AI | Natural-language requests and tool calls to station search and route planning |
-| Authentication | Amazon Cognito | Registration, email verification, sign-in, and password recovery |
-| Journey persistence | Amazon DynamoDB | User-owned saved trip records, keyed by `userId` and `tripId` |
-| Web hosting | AWS Amplify Hosting | Build and host the Next.js application |
-| Scheduled monitoring | Amazon EventBridge Scheduler | Invoke the notification checker on each user's selected interval |
-| Monitoring worker | AWS Lambda, Node.js 22 | Check journey status and decide whether an alert is due |
-| Transactional email | Amazon SES | Send opted-in delay and connection-risk alerts |
+**Gives you four ways to plan**
 
-Amazon SNS is not currently used. Recommendation ranking is deterministic and explainable; an ML-based scorer is a future extension behind the recommendation strategy boundary.
+| Tab | What you do |
+| --- | --- |
+| Build my route | Search stations and add trains one at a time |
+| ChatJourney AI | Type a request, such as "Lucknow to Rajahmundry on 25 December, at most 1 change" |
+| Smart Explorer AI | Compare direct and connecting routes by time, waiting and risk |
+| Import with PNR | Add a booked train using its 10-digit PNR |
 
-## Architecture overview
+You can plan without an account. Sign in first if you want to save your journey or get email alerts.
 
-```text
-Browser
-  ├─ Cognito sign-up/sign-in (AWS Amplify Auth)
-  └─ Next.js app and API routes
-       ├─ RailRadar: train search, live status, and journey planner
-       ├─ Loko: station suggestions and PNR import
-       ├─ Cloudflare Workers AI: chat + station/planner tool calls
-       ├─ DynamoDB: authenticated users' saved journeys/preferences
-       └─ EventBridge Scheduler: create/update/delete opted-in schedules
-            └─ Lambda checker ── RailRadar + DynamoDB ── SES email
+## Try it
+
+1. Open the [live app](https://journey-pilot.amplify.app/) and choose **ChatJourney AI**.
+2. Ask for "Lucknow to Rajahmundry on 25 December, at most 1 change".
+3. Open a route and select **Use this journey**.
+4. On the transfer card, open **Try a what-if delay** and drag the slider until the connection becomes risky.
+5. Select **Use this train** on one of the suggestions.
+
+To try email alerts, **sign in before you plan**, because signing in starts a new journey. Your journey then saves by itself. Turn on **Email alerts** and select **Save email settings**.
+
+## How we use AWS
+
+| Service | Its job in JourneyPilot |
+| --- | --- |
+| AWS Amplify Hosting | Builds and hosts the Next.js app and its server routes from GitHub |
+| Amazon Cognito | Sign-up, email verification, sign-in and password reset |
+| Amazon DynamoDB | Stores each user's saved journeys and alert settings |
+| Amazon EventBridge Scheduler | Runs one schedule for each monitored journey, every 30 or 60 minutes |
+| AWS Lambda | Checks the journey's live status and decides whether to send an alert |
+| Amazon SES | Sends the delay or connection email |
+| AWS IAM | Separate roles for the web app, the scheduler and the Lambda |
+
+**AWS open source:** [aws-amplify](https://github.com/aws-amplify/amplify-js) connects the browser to Cognito, [aws-jwt-verify](https://github.com/awslabs/aws-jwt-verify) checks Cognito tokens on the server, and the [AWS SDK for JavaScript v3](https://github.com/aws/aws-sdk-js-v3) works with DynamoDB, EventBridge Scheduler and SES.
+
+```mermaid
+flowchart LR
+  User([Traveller]) --> Web[Next.js app<br/>Amplify Hosting]
+  User --> Cognito[Amazon Cognito]
+  Web --> Data[RailRadar and Loko<br/>train data]
+  Web --> AI[Cloudflare Workers AI<br/>chat]
+  Web --> DB[(Amazon DynamoDB)]
+  Web --> Scheduler[EventBridge Scheduler]
+  Scheduler -->|every 30 or 60 min| Checker[AWS Lambda]
+  Checker --> DB
+  Checker --> Data
+  Checker --> SES[Amazon SES]
+  SES -->|email alert| User
 ```
 
-Provider adapters are under `src/lib/providers`. Provider choice is configured centrally in `src/lib/providers/registry.ts`, so railway-provider changes do not require changing the UI or journey domain logic. The recommendation contract is in `src/lib/journey/recommendations.ts`.
+**How an alert works**
 
-## Run locally
+1. A signed-in user with a verified email turns on alerts for a saved journey.
+2. The app creates an EventBridge schedule for that journey.
+3. On each run, the Lambda reads the journey from DynamoDB and checks the train's live status.
+4. If there is a delay or a connection at risk, it looks for other trains that do not break the rest of the trip, then sends an email with SES.
+5. Turning alerts off or deleting the journey removes the schedule. It also stops by itself when the journey is over.
 
-### Requirements
+**What about Amazon Bedrock?** We first built the chat assistant on Amazon Bedrock with Amazon Nova Lite and tool calling. Our student account was refused access to the model even after we set up the IAM policies, so we moved the assistant to Cloudflare Workers AI. The Bedrock version is still in the commit history.
 
-- Node.js 22 or later and npm.
-- Provider credentials for services you want to exercise. Chat, RailRadar-backed features, and AWS persistence each need their relevant configuration.
-- For local DynamoDB and EventBridge Scheduler calls, configure AWS credentials using the AWS SDK's normal credential provider chain (for example, a local AWS profile). Deployed Amplify server routes use the Amplify compute role.
+## How the connection check works
 
-### Install and start
+A connection is **not risky** when the time between trains covers both of these:
+
+- **Time to change trains:** from 5 minutes on the same platform up to 20 minutes across a large station, using station layouts from OpenStreetMap. It is 12 minutes when the platforms or layout are not known.
+- **A safety buffer:** 30 minutes for extra delay.
+
+A live delay is taken off the time available. If important information is missing, or the arriving train has a service notice, the app says "Can't confirm" instead of guessing.
+
+The AI does not decide any of this. It only understands the request and looks up routes. Train numbers and times come from railway data, and risk comes from these rules.
+
+## Run it locally
+
+You need Node.js 22 or later, npm, and your own keys for the services you want to use.
 
 ```powershell
 npm ci
 npm run dev
 ```
 
-Open `http://localhost:3000`.
+Then open http://localhost:3000.
 
 ### Environment variables
 
-Create `.env.local` for local-only values. Do not commit secrets. Values below are names and examples/placeholders; use the values from your own AWS, Cloudflare, and provider accounts.
+Put these in `.env.local`. Never commit real values.
 
-| Variable | Needed for | Example/value |
-| --- | --- | --- |
-| `NEXT_PUBLIC_COGNITO_USER_POOL_ID` | Cognito web authentication | Your Cognito user pool ID |
-| `NEXT_PUBLIC_COGNITO_CLIENT_ID` | Cognito web authentication | Your Cognito app client ID |
-| `AWS_REGION` | DynamoDB and Scheduler SDK clients | `ap-south-1` |
-| `DYNAMODB_TRIPS_TABLE` | Saved trips and monitoring | `JourneyPilot` |
-| `RailRadarAPI_KEY` | RailRadar train search, live status, planner, and worker checks | Server-side API key; never use a `NEXT_PUBLIC_` prefix |
-| `TRAIN_SEARCH_PROVIDER` | Provider registry; defaults to RailRadar | `railradar` |
-| `PNR_PROVIDER` | PNR provider; defaults to Loko | `loko` or `railradar` |
-| `STATION_SEARCH_PROVIDER` | Station lookup provider; defaults to Loko | `loko` |
-| `CLOUDFLARE_ACCOUNT_ID` | ChatJourney AI | Cloudflare account ID |
-| `CLOUDFLARE_API_TOKEN` | ChatJourney AI | Token with Workers AI access; keep server-side |
-| `CLOUDFLARE_AI_MODEL` | Optional Workers AI model override | Defaults to `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
-| `NOTIFICATION_CHECKER_FUNCTION_ARN` | App-managed monitoring schedules | ARN of `JourneyPilotNotificationChecker` |
-| `NOTIFICATION_SCHEDULER_TARGET_ROLE_ARN` | App-managed monitoring schedules | ARN of the Scheduler invocation role |
-| `NOTIFICATION_SCHEDULE_GROUP` | Monitoring schedule group | `default` |
+| Variable | Used for |
+| --- | --- |
+| `NEXT_PUBLIC_COGNITO_USER_POOL_ID` | Cognito user pool ID (required) |
+| `NEXT_PUBLIC_COGNITO_CLIENT_ID` | Cognito app client ID (required) |
+| `AWS_REGION` | Region for DynamoDB and Scheduler, such as `ap-south-1` |
+| `DYNAMODB_TRIPS_TABLE` | Table for saved journeys, such as `JourneyPilot` |
+| `RailRadarAPI_KEY` | Train search, live status, platforms and route planning. Server only |
+| `CLOUDFLARE_ACCOUNT_ID` | Chat assistant |
+| `CLOUDFLARE_API_TOKEN` | Chat assistant. Needs Workers AI access. Server only |
+| `CLOUDFLARE_AI_MODEL` | Optional. Defaults to `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
+| `NOTIFICATION_CHECKER_FUNCTION_ARN` | Email alerts: the Lambda's ARN |
+| `NOTIFICATION_SCHEDULER_TARGET_ROLE_ARN` | Email alerts: the role that lets Scheduler run the Lambda |
+| `NOTIFICATION_SCHEDULE_GROUP` | Optional. Defaults to `default` |
+| `TRAIN_SEARCH_PROVIDER` | Optional. Defaults to `railradar` |
+| `PNR_PROVIDER` | Optional. Server PNR provider, defaults to `loko` |
+| `STATION_SEARCH_PROVIDER` | Optional. Defaults to `loko`, with RailRadar as a backup |
 
-The notification Lambda has its own environment: `DYNAMODB_TRIPS_TABLE`, `RailRadarAPI_KEY`, `SES_FROM_EMAIL`, `APP_BASE_URL`, and optionally `NOTIFICATION_SCHEDULE_GROUP`. AWS supplies `AWS_REGION` to Lambda. See [notification setup](infra/notifications/README.md) for roles, policies, deployment, and verification.
+For local DynamoDB and Scheduler calls, set up AWS credentials in the usual way, such as an AWS profile. The deployed app uses the Amplify compute role, so no AWS keys are stored in it.
 
-## Deploy to AWS Amplify
+### Commands
 
-1. Connect the repository and production branch in Amplify Hosting.
-2. Confirm the build uses the checked-in `amplify.jsonc` configuration.
-3. Add the environment variables required by the features you enable. Keep provider tokens and API keys in server-side variables; only Cognito pool/client identifiers use `NEXT_PUBLIC_` here.
-4. Attach the required permissions to the Amplify compute role. DynamoDB permissions are needed for saved trips; EventBridge Scheduler permissions and `iam:PassRole` are needed for monitoring schedules.
-5. Deploy and check the Amplify build/runtime logs. Test auth, station lookup, route search, and saved journeys separately; test monitoring only after its Lambda, SES identity, and IAM roles are configured.
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the development server |
+| `npm run build` | Creates a production build |
+| `npm run lint` | Checks the code |
+| `npm run package:notification-worker` | Builds the alert Lambda zip |
 
-The detailed email-monitoring setup is in [infra/notifications/README.md](infra/notifications/README.md). SES sandbox restrictions may prevent delivery to arbitrary recipients until SES production access is granted.
+## Deploy
 
-## Useful commands
+1. Connect the repository to AWS Amplify Hosting. It uses the included `amplify.jsonc`.
+2. Add the environment variables above.
+3. Create the Cognito user pool and a DynamoDB table with `userId` as the partition key and `tripId` as the sort key.
+4. Give the Amplify compute role access to the table.
+5. For email alerts, follow the [email alert setup guide](infra/notifications/README.md).
 
-```powershell
-npm run dev
-npm run build
-npm run lint
-npm run package:notification-worker
-```
+Amplify redeploys the web app on each push to `main`. The alert Lambda is separate: build its zip and upload it again whenever `infra/notifications/checker.mjs` changes.
 
-`package:notification-worker` builds `infra/notifications/dist/notification-checker.zip` for Lambda upload.
-
-## Main source areas
+## Project structure
 
 ```text
-src/app/page.tsx                  Main workspace and planner UI
-src/app/api/                      Server endpoints for trains, PNR, live, risk, trips, assistant, and planner
-src/components/ConnectionCard.tsx Transfer risk, alternatives, and delay simulation
-src/lib/providers/                Railway provider contracts, adapters, and registry
-src/lib/journey/                  Journey model, risk rules, planner, and recommendations
-src/lib/assistant/cloudflare.ts   Chat orchestration and tool calls
-src/lib/auth/                     Cognito client setup and server token verification
-src/lib/db/                       DynamoDB client
-src/lib/notifications/            Schedule creation and monitoring types
-infra/notifications/checker.mjs   Scheduled delay and connection-risk checker
-infra/notifications/README.md     AWS notification infrastructure guide
+src/app/page.tsx              Main page and the four planning tabs
+src/app/api/                  Server routes: trains, live status, platforms, PNR, trips, chat
+src/components/               Journey, transfer and train option cards, sign-in, theme
+src/lib/journey/              Journey model, connection rules, train options, ranking
+src/lib/live/                 Live status lookups and caching
+src/lib/platforms/            Platforms, station layouts and changing times
+src/lib/providers/            RailRadar and Loko adapters
+src/lib/assistant/            Chat assistant and its tools
+src/lib/auth/, src/lib/db/    Cognito and DynamoDB
+src/lib/notifications/        EventBridge schedules
+infra/notifications/          Alert Lambda and its setup guide
+scripts/                      Builds the station layout data
 ```
 
-## Current limits
+The [project plan](plan.md) covers our goals, design decisions and what comes next.
 
-- Railway data and availability depend on external provider uptime, coverage, quotas, and account plans.
-- PNR import is implemented, but whether it can be exercised depends on the PNR provider's current access and response data.
-- Connection risk is based on timetable/live delay values and explicit transfer-buffer rules. It is not a guarantee that a train will be caught.
-- Fare data is not consistently available, so the assistant should say when it cannot compare cost.
-- Email monitoring is opt-in and depends on complete AWS IAM, Scheduler, Lambda, DynamoDB, and SES configuration. SES sandbox mode restricts recipients.
-- The app does not use SNS today.
+## Limits
 
+- Platforms are the expected ones and can change on the day.
+- Station layouts cover 43 major stations. Others use the standard 12 minutes to change.
+- Live status, train search and PNR import depend on outside services and their limits. A PNR can take up to 25 seconds.
+- Service notices are checked for trains that have a connection after them, not for the last train of a journey.
+- Email alerts cover delays and risky connections, not cancellations or diversions.
+- We do not show fares or seat availability.
+- A "not risky" result is an estimate, not a promise. Check official railway information before you travel.
+
+## Team
+
+| Member | Work |
+| --- | --- |
+| [Brijesh Singh](https://github.com/brijesh025) (team leader) | Next.js app, route builder, station search, PNR import, Smart Explorer, chat assistant, AWS setup and email alerts, train swapping, journey card design |
+| [Enumarthy Prasuna](https://github.com/PrasunaEnumarthy) | Live connection check, what-if delay slider, risk card, platform-based changing times, overnight connection fix, light theme |
+
+## AI tools and credits
+
+**AI tools we used to build this:** Brijesh used Codex (Luna 5.6 and Luna 6) and Claude Code. Prasuna used Claude.
+
+**AI in the app:** the chat assistant runs Llama 3.3 70B on Cloudflare Workers AI.
+
+**Data:** [RailRadar](https://railradar.in) for trains, live status, platforms and routes. Loko for station search and PNR. Station layouts © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), under the ODbL.
+
+**Built with:** Next.js 16, React 19, TypeScript and Tailwind CSS 4.

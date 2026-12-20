@@ -2,8 +2,8 @@
 
 This implements per-journey opt-in email monitoring. The web app saves verified
 email preferences on the trip item in DynamoDB. EventBridge Scheduler invokes
-the checker Lambda every 30 or 60 minutes. The checker reads the trip, makes at
-most one live-status request in a normal check, and searches for alternatives
+the checker Lambda every 30 or 60 minutes. The checker reads the trip, makes one
+or two live-status requests in a normal check, and searches for alternatives
 only when the next connection may be missed. Amazon SES sends the email.
 
 The worker uses deterministic timetable and delay rules. It only lists an
@@ -209,7 +209,8 @@ planned arrival.
 
 ## API quota note
 
-Each routine check makes at most one live-status request. An at-risk check can
+Each routine check makes one live-status request, or two when the traveller boards
+a run that left its origin on another day. An at-risk check can
 make one additional train-search request for alternatives. Checks are staggered
 to reduce bursts, but a large number of simultaneously monitored journeys can
 still exceed the RailRadar account's per-minute quota. Watch the provider quota

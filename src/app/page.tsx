@@ -540,6 +540,7 @@ function AssistantPlanner({ view, onOptions }: { view: "chat" | "route"; onOptio
       const result = await readJson<{ data: { text: string; options: PlannedOption[] } }>(response);
       const options = result.data.options ?? [];
       onOptions(options);
+      if (!options.length) setChatError("No routes were found. Include where you start, where you are going and the date, for example: Lucknow to Rajahmundry on 25 December.");
       setChatMessages((current) => [...current, { role: "assistant", content: result.data.text }]);
     } catch (assistantError) {
       setChatError(assistantError instanceof Error ? assistantError.message : "The travel assistant is temporarily unavailable.");

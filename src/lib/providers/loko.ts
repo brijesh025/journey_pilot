@@ -88,7 +88,8 @@ export class LokoPnrProvider implements PnrProvider, StationSearchProvider {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({ pnr: value }),
-        signal: AbortSignal.timeout(10_000),
+        // Loko often needs more than 10 seconds for a PNR.
+        signal: AbortSignal.timeout(25_000),
         cache: "no-store",
       });
     } catch {

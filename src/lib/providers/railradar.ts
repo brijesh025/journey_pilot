@@ -1,7 +1,7 @@
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 import { formatSpan } from "@/lib/journey/duration";
 import type { LiveStop, LiveTrainStatus } from "@/lib/journey/live";
-import { RailwayProviderError, type LiveStatusProvider, type PlatformProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest } from "@/lib/providers/types";
+import { RailwayProviderError, type LiveStatusProvider, type PlatformProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest, type StationSearchProvider } from "@/lib/providers/types";
 
 type RailRadarEnvelope<T> = { success: boolean; data?: T; error?: { code?: string; message?: string }; meta?: { traceId?: string } };
 const BASE_URL = "https://api.railradar.in/v1";
@@ -75,7 +75,16 @@ export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatu
   };
 }
 
-export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, PlatformProvider, RoutePlannerProvider {
+export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, PlatformProvider, RoutePlannerProvider, StationSearchProvider {
+  async findStations(query: string): Promise<Station[]> {
+    const value = required(query, "Station search");
+    // RailRadar only knows this station by its other spelling.
+    const spelling = value.replace(/rajahmundry/i, "Rajamundry");
+    const data = await request<Array<{ code?: string; name?: string }>>(`/stations/search?q=${encodeURIComponent(spelling)}`);
+    return data.slice(0, 5).map(station).filter((item) => item.code && item.name);
+  }
+
+
   async planJourney(input: RoutePlannerRequest): Promise<unknown> {
     const key = process.env.RailRadarAPI_KEY;
     if (!key) throw new RailwayProviderError("CONFIGURATION_ERROR", "Railway provider is not configured", 503);

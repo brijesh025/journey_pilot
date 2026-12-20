@@ -11,6 +11,8 @@ import { calculateLiveConnectionRisks, effectiveDelay, timetable, type LegLive }
 import { usePlatforms, type LegPlatforms } from "@/lib/platforms/use-transfers";
 import { arrivalDate, calculateCandidateRisk, defaultRiskThresholds } from "@/lib/journey/risk";
 import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
+import { LokoPnrProvider } from "@/lib/providers/loko";
+import { RailwayProviderError } from "@/lib/providers/types";
 import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
 import { defaultTripMonitoringPreferences, type TripMonitoringPreferences } from "@/lib/notifications/types";
 import { normalizeRoutePlans, type PlannedOption } from "@/lib/journey/planner";
@@ -46,6 +48,16 @@ async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json() as T & ApiError;
   if (!response.ok) throw new Error(body.error?.message ?? "The request failed");
   return body;
+}
+
+/** Loko can refuse requests from a deployed server, so the browser asks it first, as station search does. */
+async function importBookedTrain(pnr: string): Promise<ImportedJourney> {
+  try { return await new LokoPnrProvider().importPnr(pnr); }
+  catch (error) {
+    if (!(error instanceof RailwayProviderError) || error.code !== "UPSTREAM_ERROR") throw error;
+    const response = await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) });
+    return (await readJson<{ data: ImportedJourney }>(response)).data;
+  }
 }
 
 export default function Home() {
@@ -361,8 +373,8 @@ function JourneyPlanner() {
     if (status === "guest" && !guestName) { openGuestPrompt(); return; }
     setError(""); setLoading("pnr");
     try {
-      const body = await readJson<{ data: ImportedJourney }>(await fetch("/api/pnr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pnr }) }));
-      setPlan((current) => addLeg(current.legs.length ? current : { ...current, mode: "pnr" }, legFromImportedJourney(body.data))); setPnr("");
+      const imported = await importBookedTrain(pnr);
+      setPlan((current) => addLeg(current.legs.length ? current : { ...current, mode: "pnr" }, legFromImportedJourney(imported))); setPnr("");
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "PNR import failed"); }
     finally { setLoading(""); }
   }
@@ -640,7 +652,7 @@ function ManualPlanner(props: { date: string; setDate: (value: string) => void; 
 function PnrPlanner(props: { pnr: string; setPnr: (value: string) => void; loading: string; plan: JourneyPlan; onImport: (event: FormEvent) => void; onDelete: (index: number) => void; onStartOver: () => void }) {
   return <section className="rounded-[2rem] border border-slate-800 bg-[#0c1828] p-5 shadow-xl sm:p-6">
     <div className="flex items-start justify-between gap-3"><SectionHeading eyebrow="Booked journey" title="Import your PNRs" description="Add each booked train. The route view will place connections and fallback options between them." /><button type="button" className="button-danger shrink-0 px-3 py-2 text-xs" onClick={props.onStartOver}>Start over</button></div>
-    <form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing…" : "Add booked train"}</button></form>
+    <form onSubmit={props.onImport} className="mt-6 space-y-4"><div><label className="label">10-digit PNR</label><input value={props.pnr} onChange={(event) => props.setPnr(event.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={10} placeholder="Enter PNR number" className="field w-full" required /></div><button className="button w-full" disabled={props.loading === "pnr"}>{props.loading === "pnr" ? "Importing, this can take 20 seconds…" : "Add booked train"}</button></form>
     <div className="mt-5 rounded-xl border border-amber-400/15 bg-amber-400/5 p-3 text-xs leading-5 text-slate-400">PNR availability depends on your railway data provider plan. Imported trains remain visible even when live timing data is unavailable.</div>
     {props.plan.legs.length > 0 && <div className="mt-7 border-t border-slate-800 pt-5"><p className="text-sm font-bold text-white">Imported in this plan</p><div className="mt-3 space-y-2">{props.plan.legs.map((leg, index) => <div key={leg.id} className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/40 p-3"><div className="min-w-0"><p className="truncate text-sm font-semibold">{leg.trainNumber} · {leg.trainName}</p><p className="mt-1 text-xs text-slate-500">{leg.source.code} → {leg.destination.code}</p></div><button className="button-danger" onClick={() => props.onDelete(index)}>Remove</button></div>)}</div></div>}
   </section>;

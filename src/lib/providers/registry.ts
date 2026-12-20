@@ -28,10 +28,20 @@ export function getPnrProvider(): PnrProvider {
   }
 }
 
+/** Loko can refuse requests from a deployed server, so a failed or empty search is tried again elsewhere. */
+function withFallback(first: StationSearchProvider, second: StationSearchProvider): StationSearchProvider {
+  return {
+    async findStations(query) {
+      const stations = await first.findStations(query).catch(() => []);
+      return stations.length ? stations : second.findStations(query);
+    },
+  };
+}
+
 export function getStationSearchProvider(): StationSearchProvider {
   switch (providerName(process.env.STATION_SEARCH_PROVIDER, "loko")) {
-    case "loko": return new LokoPnrProvider();
-    case "railradar": throw new Error("RailRadar is not configured for station search");
+    case "loko": return withFallback(new LokoPnrProvider(), new RailRadarProvider());
+    case "railradar": return new RailRadarProvider();
   }
 }
 

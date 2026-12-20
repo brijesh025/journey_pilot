@@ -6,7 +6,7 @@ import { RailRadarProvider } from "@/lib/providers/railradar";
 export type AssistantChatMessage = { role: "user" | "assistant"; content: string };
 
 function environmentValue(value: string | undefined, fallback: string) {
-  let cleaned = value?.trim() ?? "";
+  let cleaned = value?.normalize("NFKC").replace(/[\p{Cf}\p{Cc}]/gu, "").trim() ?? "";
   // Accept common console copy/paste forms such as region="ap-south-1",
   // AWS_REGION=ap-south-1, and values wrapped in quotes.
   for (let pass = 0; pass < 3; pass += 1) {
@@ -14,6 +14,7 @@ function environmentValue(value: string | undefined, fallback: string) {
       .replace(/^(?:export\s+)?(?:AWS_REGION|BEDROCK_REGION|region)\s*=\s*/i, "")
       .trim()
       .replace(/^['"`]+|['"`]+$/g, "")
+      .replace(/[\p{Cf}\p{Cc}]/gu, "")
       .trim();
   }
   return cleaned || fallback;

@@ -39,6 +39,11 @@ export interface LiveStatusProvider {
   getLiveStatus(trainNumber: string, startDate?: string): Promise<LiveTrainStatus>;
 }
 
+export interface PlatformProvider {
+  /** Usual platform at each station the train stops at, by station code. */
+  getPlatforms(trainNumber: string): Promise<Record<string, string>>;
+}
+
 export type RoutePlannerRequest = { from: string; to: string; date: string; maxTransfers: 0 | 1 | 2; minTransferMinutes: number; maxItineraries: number };
 export interface RoutePlannerProvider { planJourney(input: RoutePlannerRequest): Promise<unknown> }
 

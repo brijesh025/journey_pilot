@@ -1,6 +1,6 @@
 import type { ImportedJourney, Station, TrainSummary } from "@/lib/journey/types";
 import type { LiveStop, LiveTrainStatus } from "@/lib/journey/live";
-import { RailwayProviderError, type LiveStatusProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest } from "@/lib/providers/types";
+import { RailwayProviderError, type LiveStatusProvider, type PlatformProvider, type RailwayProvider, type RoutePlannerProvider, type RoutePlannerRequest } from "@/lib/providers/types";
 
 type RailRadarEnvelope<T> = { success: boolean; data?: T; error?: { code?: string; message?: string }; meta?: { traceId?: string } };
 const BASE_URL = "https://api.railradar.in/v1";
@@ -37,7 +37,7 @@ export function daysAfterBoarding(fromDay: unknown, toDay: unknown): { from: num
 }
 
 function liveStop(value: Record<string, unknown>): LiveStop {
-  return { code: String(value.stationCode ?? ""), name: String(value.stationName ?? ""), scheduledDeparture: text(value.scheduledDeparture), departureDay: number(value.departureDay), arrivalDelayMinutes: number(value.delayArrival), arrived: value.provenance === "observed" && text(value.actualArrival) !== null };
+  return { code: String(value.stationCode ?? ""), name: String(value.stationName ?? ""), scheduledDeparture: text(value.scheduledDeparture), departureDay: number(value.departureDay), arrivalDelayMinutes: number(value.delayArrival), arrived: value.provenance === "observed" && text(value.actualArrival) !== null, platform: text(value.platform) };
 }
 
 export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatus {
@@ -55,7 +55,7 @@ export function toLiveTrainStatus(data: Record<string, unknown>): LiveTrainStatu
   };
 }
 
-export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, RoutePlannerProvider {
+export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, PlatformProvider, RoutePlannerProvider {
   async planJourney(input: RoutePlannerRequest): Promise<unknown> {
     const key = process.env.RailRadarAPI_KEY;
     if (!key) throw new RailwayProviderError("CONFIGURATION_ERROR", "Railway provider is not configured", 503);
@@ -72,6 +72,11 @@ export class RailRadarProvider implements RailwayProvider, LiveStatusProvider, R
     const query = new URLSearchParams({ haltsOnly: "true" });
     if (startDate) query.set("date", startDate);
     return toLiveTrainStatus(await request<Record<string, unknown>>(`/trains/${encodeURIComponent(required(trainNumber, "Train number"))}/live?${query}`));
+  }
+
+  async getPlatforms(trainNumber: string): Promise<Record<string, string>> {
+    const data = await request<{ route?: Array<Record<string, unknown>> }>(`/trains/${encodeURIComponent(required(trainNumber, "Train number"))}?haltsOnly=true`);
+    return Object.fromEntries((data.route ?? []).flatMap((stop) => { const code = text((stop.station as { code?: unknown } | undefined)?.code), platform = text(stop.platform); return code && platform ? [[code, platform]] : []; }));
   }
 
   async findTrains(from: string, to: string, date: string): Promise<TrainSummary[]> {

@@ -1,6 +1,6 @@
 import { RailRadarProvider } from "@/lib/providers/railradar";
 import { LokoPnrProvider } from "@/lib/providers/loko";
-import type { LiveStatusProvider, PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
+import type { LiveStatusProvider, PlatformProvider, PnrProvider, StationSearchProvider, TrainSearchProvider } from "@/lib/providers/types";
 
 type ProviderName = "railradar" | "loko";
 
@@ -18,6 +18,8 @@ export function getTrainSearchProvider(): TrainSearchProvider {
 }
 
 export function getLiveStatusProvider(): LiveStatusProvider { return new RailRadarProvider(); }
+
+export function getPlatformProvider(): PlatformProvider { return new RailRadarProvider(); }
 
 export function getPnrProvider(): PnrProvider {
   switch (providerName(process.env.PNR_PROVIDER, "loko")) {

@@ -73,6 +73,16 @@ export type JourneyPlan = {
 
 export type ConnectionRiskLevel = "safe" | "watch" | "at-risk" | "unknown";
 
+/** How long changing trains is expected to take, and the platforms it is based on. */
+export type TransferEstimate = {
+  minutes: number;
+  from: string | null;
+  to: string | null;
+  basis: "platforms" | "standard";
+  /** Time to the farthest platform, for trains whose platform we have not looked up. */
+  farthestMinutes: number;
+};
+
 export type ConnectionRisk = {
   fromLegId: string;
   toLegId: string;
@@ -81,6 +91,7 @@ export type ConnectionRisk = {
   scheduledBufferMinutes: number | null;
   delayMinutes: number;
   transferMinutes: number;
+  transfer?: TransferEstimate;
   remainingBufferMinutes: number | null;
   explanation: string;
 };

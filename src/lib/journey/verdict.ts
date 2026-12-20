@@ -9,6 +9,13 @@ export function minimumTimeLeft(thresholds: RiskThresholds = defaultRiskThreshol
   return thresholds.defaultTransferMinutes + thresholds.minimumSafeBufferMinutes;
 }
 
+/** "changing from Platform 1 to Platform 6" when the time is based on platforms, otherwise "changing trains". */
+export function changeText(risk: ConnectionRisk): string {
+  const { transfer } = risk;
+  if (transfer?.basis !== "platforms") return "changing trains";
+  return transfer.from === transfer.to ? `changing trains on Platform ${transfer.from}` : `changing from Platform ${transfer.from} to Platform ${transfer.to}`;
+}
+
 export function verdictOf(risk: ConnectionRisk): Verdict {
   if (risk.level === "unknown") return "unconfirmed";
   return risk.level === "safe" ? "not-risky" : "risky";
@@ -31,13 +38,13 @@ export function explainVerdict(risk: ConnectionRisk, trainNumber: string, source
   const start = source === "simulation" ? `If ${trainNumber} arrives ${late}` : source === "live" ? `${trainNumber} is expected ${late}` : `By the timetable, with ${trainNumber} on time`;
   const join = source === "live" ? ". " : ", ";
   const say = (text: string) => `${start}${join}${source === "live" ? text[0].toUpperCase() + text.slice(1) : text}`;
-  const { defaultTransferMinutes: transfer, minimumSafeBufferMinutes: buffer } = thresholds;
+  const transfer = risk.transferMinutes, buffer = thresholds.minimumSafeBufferMinutes, change = changeText(risk);
 
   if (left < 0) return say(`the next train leaves ${-left} min before you arrive.`);
   if (left === 0) return say("the next train leaves just as you arrive.");
-  if (left < transfer) return say(`only ${left} min are left, less than the ${transfer} min we allow for changing trains.`);
-  if (left < transfer + buffer) return say(`${left} min are left. After ${transfer} min for changing trains, only ${left - transfer} min remain for extra delay, and we look for at least ${buffer}.`);
-  return say(`${left} min are left. That covers ${transfer} min for changing trains and at least ${buffer} min for extra delay.`);
+  if (left < transfer) return say(`only ${left} min are left, less than the ${transfer} min we allow for ${change}.`);
+  if (left < transfer + buffer) return say(`${left} min are left. After ${transfer} min for ${change}, only ${left - transfer} min remain for extra delay, and we look for at least ${buffer}.`);
+  return say(`${left} min are left. That covers ${transfer} min for ${change} and at least ${buffer} min for extra delay.`);
 }
 
 /**

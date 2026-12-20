@@ -31,10 +31,11 @@ export function getAlternativeSearch(plan: JourneyPlan, risk: ConnectionRisk): A
 }
 
 /** Trains that are not risky with this delay, earliest to reach the destination first. */
-export function catchableAlternatives(trains: TrainSummary[], previousLeg: JourneyPlanLeg, date: string, delayMinutes: number): AlternativeTrain[] {
+export function catchableAlternatives(trains: TrainSummary[], previousLeg: JourneyPlanLeg, date: string, delayMinutes: number, transferMinutes = defaultRiskThresholds.defaultTransferMinutes): AlternativeTrain[] {
+  const thresholds = { ...defaultRiskThresholds, defaultTransferMinutes: transferMinutes };
   const reaches = ({ train }: AlternativeTrain) => absoluteTime(train.to.arrival, date, train.to.day) ?? Number.POSITIVE_INFINITY;
   return trains
-    .map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, defaultRiskThresholds, date, delayMinutes) }))
+    .map((train) => ({ train, risk: calculateCandidateRisk(previousLeg, train, thresholds, date, delayMinutes) }))
     .filter(({ risk }) => risk?.level === "safe")
     .sort((a, b) => { const x = reaches(a), y = reaches(b); return x === y ? 0 : x < y ? -1 : 1; });
 }

@@ -6,6 +6,7 @@ import type { ConnectionRisk, ImportedJourney, JourneyPlan, JourneyPlanLeg, Stat
 import { connectionKey, getAlternativeSearch, isSameService, type AlternativeTrain } from "@/lib/journey/alternatives";
 import { addLeg, createJourneyPlan, legFromImportedJourney, legFromTrain, nextBoardingStation, removeLeg, replaceLeg } from "@/lib/journey/plan";
 import { calculateLiveConnectionRisks, effectiveDelay, timetable, type LegLive } from "@/lib/journey/live";
+import { useTransfers } from "@/lib/platforms/use-transfers";
 import { arrivalDate, calculateCandidateRisk, defaultRiskThresholds } from "@/lib/journey/risk";
 import { trainRecommendationStrategy } from "@/lib/journey/recommendations";
 import { lokoStationSearch } from "@/lib/providers/loko-station-search.client";
@@ -133,7 +134,8 @@ function JourneyPlanner() {
   const editingBoarding = editingIndex === null || editingIndex === 0 ? null : plan.legs[editingIndex - 1]?.destination ?? null;
   const formBoarding = editingIndex === null ? derivedBoarding : editingBoarding;
   const sourceCode = formBoarding?.code ?? from;
-  const reviewRisks = useMemo(() => calculateLiveConnectionRisks(plan, live), [plan, live]);
+  const transfers = useTransfers(plan, live);
+  const reviewRisks = useMemo(() => calculateLiveConnectionRisks(plan, live, {}, transfers), [plan, live, transfers]);
   // The card always shows the real risk. What-if delays are worked out inside the card's simulator.
   const shownRisks = reviewRisks;
   const referenceLeg = editingIndex === null ? plan.legs.at(-1) ?? null : plan.legs[editingIndex - 1] ?? null;
